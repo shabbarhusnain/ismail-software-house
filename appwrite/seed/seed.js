@@ -58,6 +58,19 @@ const plans = [
   ['Maintenance plan', 'Ongoing care for websites and applications after launch.', 25000, 100, ['Health monitoring', 'Updates', 'Issue response'], 3],
 ]
 
+const meetingTypes = [
+  ['consultation-30', 'Discovery consultation', 30, 'A focused first conversation about your goals and the best next step.'],
+]
+
+const availabilityRules = [1, 2, 3, 4, 5].map((weekday) => ({
+  id: `weekday-${weekday}`,
+  weekday,
+  startTime: '09:00',
+  endTime: '17:00',
+  bufferMin: 15,
+  meetingTypeIds: ['consultation-30'],
+}))
+
 async function main() {
   let created = 0
 
@@ -82,6 +95,14 @@ async function main() {
   for (let i = 0; i < plans.length; i++) {
     const [name, description, priceFromPKR, priceFromUSD, features, order] = plans[i]
     created += await seedDocument('plans', `plan-${i + 1}`, { name, description, priceFromPKR, priceFromUSD, features, order }) ? 1 : 0
+  }
+
+  for (const [id, name, durationMin, description] of meetingTypes) {
+    created += await seedDocument('meeting_types', id, { name, durationMin, description, active: true }) ? 1 : 0
+  }
+
+  for (const rule of availabilityRules) {
+    created += await seedDocument('availability_rules', rule.id, rule, [Permission.read(admin), ...adminWrite]) ? 1 : 0
   }
 
   const settings = [

@@ -1,4 +1,4 @@
-import { BrowserRouter, Link, Route, Routes, useParams } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { Helmet, HelmetProvider } from 'react-helmet-async'
 import {
   ArrowRight,
@@ -23,7 +23,7 @@ import { useQuery } from '@tanstack/react-query'
 import DOMPurify from 'dompurify'
 import { getFaqs, getPlans, getPublishedCaseStudies, getPublishedPosts, getPublishedServices } from './services/publicContent'
 import { getPublicConfig } from './config/env'
-import { ChatBubble, ContactForm, LeadTrackingPage, QuoteWizard } from './features/leads/LeadCapture'
+import { BookingConfirmedPage, BookingPage, ContactForm, ContactTrackingPage } from './features/leads/LeadCapture'
 import './App.css'
 
 function Brand() {
@@ -136,7 +136,7 @@ function HomePage() {
               <h1>We build digital products that <em>move businesses forward.</em></h1>
               <p>From your first idea to launch and beyond, we design, develop, and operate high-quality digital experiences.</p>
               <div className="hero-actions">
-                <Link className="button button-primary" to="/quote">Get a quote <ArrowRight size={17} /></Link>
+                <Link className="button button-primary" to="/booking">Get a quote <ArrowRight size={17} /></Link>
                 <Link className="button button-secondary" to="/work"><Play size={16} fill="currentColor" /> See our work</Link>
               </div>
               <div className="trust-row">
@@ -238,7 +238,7 @@ function HomePage() {
             <span className="section-kicker">READY WHEN YOU ARE</span>
             <h2>Let’s build something that <em>works.</em></h2>
           </div>
-          <Link className="button button-primary" to="/quote">Start a project <ArrowRight size={16} /></Link>
+          <Link className="button button-primary" to="/booking">Book a consultation <ArrowRight size={16} /></Link>
         </section>
       </main>
       <Footer />
@@ -326,7 +326,7 @@ function ServiceDetailPage({ slug }: { slug: string }) {
           <h1>{String(item.name)}</h1>
           <p>{String(item.summary)}</p>
           {String(item.body) && <div className="markdown-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(String(item.body).replace(/\n/g, '<br />')) }} />}
-          <Link className="button button-primary" to={`/quote?service=${encodeURIComponent(String(item.name))}`}>Get a quote</Link>
+          <Link className="button button-primary" to={`/booking?service=${encodeURIComponent(String(item.name))}`}>Get a quote</Link>
         </>}
       </main>
       <Footer />
@@ -360,11 +360,20 @@ function ServiceDetailRoute() {
   return <ServiceDetailPage slug={slug} />
 }
 
-function QuotePage() {
+function BookingRoute() {
   return <>
-    <Helmet><title>Get a Project Quote | Ismail Software House</title><meta name="description" content="Tell our team about your project and receive a clear next step." /><meta name="robots" content="noindex" /></Helmet>
+    <Helmet><title>Book a Consultation | Ismail Software House</title><meta name="description" content="Share a project brief and book a consultation with our team." /><meta name="robots" content="noindex" /></Helmet>
     <Header />
-    <main className="placeholder-page"><QuoteWizard /></main>
+    <main className="placeholder-page"><BookingPage /></main>
+    <Footer />
+  </>
+}
+
+function BookingConfirmedRoute() {
+  return <>
+    <Helmet><title>Consultation Booking | Ismail Software House</title><meta name="robots" content="noindex" /></Helmet>
+    <Header />
+    <main className="placeholder-page"><BookingConfirmedPage /></main>
     <Footer />
   </>
 }
@@ -395,15 +404,15 @@ export default function App() {
           <Route path="/insights" element={<DatabaseListPage title="Insights" collection="posts" />} />
           <Route path="/about" element={<StaticPage title="About us" />} />
           <Route path="/contact" element={<ContactPage />} />
-          <Route path="/booking" element={<StaticPage title="Book a consultation" />} />
-          <Route path="/quote" element={<QuotePage />} />
-          <Route path="/request-received" element={<LeadTrackingPage />} />
+          <Route path="/booking" element={<BookingRoute />} />
+          <Route path="/booking/confirmed" element={<BookingConfirmedRoute />} />
+          <Route path="/request-tracking" element={<ContactTrackingPage />} />
+          <Route path="/quote" element={<Navigate to="/booking" replace />} />
           <Route path="/login" element={<StaticPage title="Client login" />} />
           <Route path="/privacy" element={<StaticPage title="Privacy" />} />
           <Route path="/terms" element={<StaticPage title="Terms" />} />
           <Route path="*" element={<StaticPage title="Page not found" />} />
         </Routes>
-        <ChatBubble />
       </BrowserRouter>
     </HelmetProvider>
   )

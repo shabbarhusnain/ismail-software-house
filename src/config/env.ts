@@ -3,6 +3,7 @@ const requiredPublicVars = [
   'VITE_APPWRITE_PROJECT_ID',
   'VITE_APPWRITE_DATABASE_ID',
   'VITE_APPWRITE_BUCKET_FILES',
+  'VITE_APPWRITE_FN_PUBLIC',
 ] as const
 
 export type PublicConfig = {
@@ -13,14 +14,17 @@ export type PublicConfig = {
   appwriteProjectId: string
   appwriteDatabaseId: string
   appwriteBucketFiles: string
-  leadIntakeFunctionId: string
-  trackAccessFunctionId: string
+  publicFunctionId: string
   missing: string[]
 }
 
 export function getPublicConfig(): PublicConfig {
   const env = import.meta.env
-  const missing = requiredPublicVars.filter((key) => !env[key])
+  const missing: string[] = requiredPublicVars.filter((key) => !env[key])
+  const publicFunctionId = env.VITE_APPWRITE_FN_PUBLIC || ''
+  if (publicFunctionId && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/.test(publicFunctionId)) {
+    missing.push('VITE_APPWRITE_FN_PUBLIC (must be a valid Function ID)')
+  }
 
   return {
     appName: env.VITE_APP_NAME || 'Ismail Software House',
@@ -30,8 +34,7 @@ export function getPublicConfig(): PublicConfig {
     appwriteProjectId: env.VITE_APPWRITE_PROJECT_ID || '',
     appwriteDatabaseId: env.VITE_APPWRITE_DATABASE_ID || '',
     appwriteBucketFiles: env.VITE_APPWRITE_BUCKET_FILES || 'files',
-    leadIntakeFunctionId: env.VITE_APPWRITE_FN_LEAD_INTAKE || '',
-    trackAccessFunctionId: env.VITE_APPWRITE_FN_TRACK_ACCESS || '',
+    publicFunctionId,
     missing,
   }
 }

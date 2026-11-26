@@ -63,22 +63,89 @@ Minimum setup API-key scopes:
 
 Do not grant API scopes beyond these for setup unless later platform functions require them explicitly.
 
-### Phase 2 function deployment
+### Public gateway and consultation booking
 
-Create two Appwrite Functions with Node.js 22 runtime and entrypoints `src/main.js`:
+The public website uses one Appwrite Function, `public-gateway`, with `Execute access: Any`. It routes the JSON `action` to contact intake, contact tracking, consultation options/availability/creation, and token-protected booking management. An `internal-gateway` is intentionally not part of this deployment.
 
-- Function ID must match `VITE_APPWRITE_FN_LEAD_INTAKE`; execute permission: `any`.
-- Function ID must match `VITE_APPWRITE_FN_TRACK_ACCESS`; execute permission: `any`.
+The booking flow is project brief → consultation type/date/time → contact details → confirmation. Public visitors book consultations rather than starting projects or requesting instant estimates. Contact is reserved for general questions. Project brief, contact details, and booking records are stored in the internal collections with team-only permissions. The gateway revalidates input, honors the honeypot, rate-limits contact/booking submissions, calculates slots from weekly rules and exceptions, checks existing bookings, and generates a random Jitsi room and ICS calendar data.
 
-Deploy `appwrite/functions/lead-intake` and `appwrite/functions/track-access` as separate function roots, installing each function's `package.json` dependencies. Configure variables in each Appwrite Function's server-side Variables screen. For lead-intake, copy the names from its `.env.example` (use a function-scoped API key); SMTP credentials must only be entered there. Track-access needs the four Appwrite variables from its `.env.example`. The lead-intake function API key needs database/document read and write scopes for rate checks and lead creation; track-access needs database/document read scopes. Never put these server keys in frontend `VITE_` variables.
+Seeded availability defaults to one 30-minute discovery consultation, Monday-Friday, 09:00-17:00 Asia/Karachi, with a 15-minute buffer. Run `npm run appwrite:setup` to add the `slotKey` index and booking-management expiry field, then `npm run appwrite:seed` to add the defaults. Adjust meeting types and availability through Appwrite before launch. The gateway repeats its slot check at booking time, and the unique booking `slotKey` index prevents simultaneous submissions from claiming the same start time.
 
-The quote and contact forms validate in the browser and again inside the Function. Lead records are admin-team-only. A tracking token is random, expires after 30 days, and the public tracking Function only returns the reference, status, service, and timestamps.
+#### Deployment sheet
+
+| Setting | Value |
+| --- | --- |
+| Function ID | `public-gateway` |
+| Runtime | Node.js 22 (`node-22`) |
+| Entrypoint | `src/main.js` |
+| Root directory | `appwrite/functions/public-gateway` |
+| Install/build command | `npm install` (no separate build command) |
+| Execute access | `Any` |
+| Function API-key scopes | `documentsdb.documents.read`, `documentsdb.documents.write` |
+
+The runtime API key needs only the two document scopes above: the gateway reads availability, bookings, and leads and creates/updates those documents. Do not grant database, collection, storage, user, or team scopes. Keep this key in the Function's server-side variables only. The CLI account used for deployment must separately be authorized to manage Functions in the selected project.
+
+CLI deployment from the repository root:
+
+```bash
+npm install -g appwrite-cli
+appwrite -v
+appwrite login
+# Set projectId in appwrite.config.json to your Appwrite Project ID.
+appwrite push functions
+```
+
+The free plan allows two Functions. Remove only the obsolete standalone lead-intake/tracking Functions in Appwrite Console before pushing this replacement if they already occupy the quota; keep any unrelated Function. Do not deploy an internal gateway as part of this phase.
+
+The committed `appwrite.config.json` contains the exact CLI configuration entry:
+
+```json
+{
+  "$id": "public-gateway",
+  "name": "public-gateway",
+  "execute": ["any"],
+  "events": [],
+  "schedule": "",
+  "timeout": 30,
+  "enabled": true,
+  "logging": true,
+  "runtime": "node-22",
+  "scopes": ["documentsdb.documents.read", "documentsdb.documents.write"],
+  "entrypoint": "src/main.js",
+  "commands": "npm install",
+  "path": "appwrite/functions/public-gateway"
+}
+```
+
+Set `projectId` in the root config to the existing Appwrite project before running `appwrite push functions`. Do not add Function variable values or keys to the config. In Appwrite Console, create/update Function variables using these names:
+
+| Variable | Secret? | Purpose |
+| --- | --- | --- |
+| `APPWRITE_ENDPOINT` | No | Appwrite API endpoint, including `/v1` |
+| `APPWRITE_PROJECT_ID` | No | Project containing the database |
+| `APPWRITE_DATABASE_ID` | No | Platform database ID |
+| `APPWRITE_API_KEY` | **Yes** | Function-only API key with the two document scopes listed above |
+| `APPWRITE_TEAM_ADMINS` | No | Admin team ID for private record permissions |
+| `APPWRITE_TEAM_STAFF` | No | Staff team ID for booking permissions |
+| `DEFAULT_TIMEZONE` | No | Company timezone used to calculate/display availability (for example `Asia/Karachi`) |
+| `SMTP_HOST` | No | SMTP server hostname |
+| `SMTP_PORT` | No | SMTP port (typically 587 or 465) |
+| `SMTP_USER` | **Yes** | SMTP login username/credential |
+| `SMTP_PASSWORD` | **Yes** | SMTP login password |
+| `MAIL_FROM_SALES` | No | Verified sender address/name used for confirmations |
+| `ADMIN_NOTIFY_EMAIL` | No | Team inbox for new contact/booking notifications |
+| `SITE_URL` | No | Public website origin, used to create secure management links |
+
+Frontend `.env` must set `VITE_APPWRITE_FN_PUBLIC=public-gateway`; this value is a Function ID, never a key. Only the public gateway ID is required in frontend config. Never prefix Appwrite or SMTP secrets with `VITE_`.
+
+Contact tracking tokens expire after 30 days and reveal only a reference/status/timestamps. Booking management tokens allow their holder to read or cancel that booking. ICS data is generated by the gateway and downloaded from the confirmation page.
 
 ## Scripts
 
 - `npm run dev` - local development server
 - `npm run build` - production build
 - `npm run lint` - lint source files
+- `npm test` - run gateway validation, scheduling, calendar, and honeypot tests
 - `npm run preview` - preview a production build
 
 ## Architecture
