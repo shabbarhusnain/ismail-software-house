@@ -1,0 +1,40 @@
+{
+  "name": "ismail-software-house",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "appwrite:setup": "node appwrite/schema/setup.js",
+    "appwrite:seed": "node appwrite/seed/seed.js"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "^7.0.9",
+    "@tanstack/react-query": "^5.108.4",
+    "appwrite": "^29.4.0",
+    "dompurify": "^3.5.0",
+    "dotenv": "^18.0.10",
+    "framer-motion": "^14.14.0",
+    "lucide-react": "^1.80.0",
+    "node-appwrite": "^32.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-helmet-async": "^3.2.0",
+    "react-hook-form": "^7.92.0",
+    "react-router-dom": "^7.18.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/dompurify": "^3.0.5",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "oxlint": "^1.90.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.6"
+  }
+}
