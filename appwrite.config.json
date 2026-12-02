@@ -1,6 +1,6 @@
 {
-  "projectId": "REPLACE_WITH_APPWRITE_PROJECT_ID",
-  "endpoint": "https://cloud.appwrite.io/v1",
+  "projectId": "6b073ff00015e78fe9ee",
+  "endpoint": "https://sgp.cloud.appwrite.io/v1",
   "functions": [
     {
       "$id": "public-gateway",
@@ -15,7 +15,8 @@
       "scopes": ["documentsdb.documents.read", "documentsdb.documents.write"],
       "entrypoint": "src/main.js",
       "commands": "npm install",
-      "path": "appwrite/functions/public-gateway"
+      "path": "appwrite/functions/public-gateway",
+      "ignore": ["node_modules", ".git", ".env", ".DS_Store", "test"]
     }
   ]
 }

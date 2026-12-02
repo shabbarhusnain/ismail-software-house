@@ -3,6 +3,7 @@ import { Query } from 'node-appwrite'
 import { z } from 'zod'
 import {
   assertSiteUrl,
+  adminPermissions,
   createMailer,
   dateInZone,
   generateSlots,
@@ -16,6 +17,7 @@ import {
   zoneDayBounds,
 } from './shared.js'
 
+const LOCK_INTERVAL_MS = 15 * 60 * 1000
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const timezoneSchema = z.string().min(1).max(64).refine(isValidTimeZone)
 const bookingSchema = z.object({
@@ -54,6 +56,86 @@ function configuredTimeZone() {
   const timeZone = process.env.DEFAULT_TIMEZONE
   if (!timeZone || !isValidTimeZone(timeZone)) throw new Error('DEFAULT_TIMEZONE must be configured with a valid IANA timezone.')
   return timeZone
+}
+
+export function lockDocumentIds(startsAt, endsAt, bufferMin = 0) {
+  const first = Math.floor(Date.parse(startsAt) / LOCK_INTERVAL_MS) * LOCK_INTERVAL_MS
+  const finalExclusive = Date.parse(endsAt) + bufferMin * 60_000
+  const ids = []
+  for (let time = first; time < finalExclusive; time += LOCK_INTERVAL_MS) {
+    ids.push(createHash('sha256').update(String(time)).digest('hex').slice(0, 32))
+  }
+  return ids
+}
+
+async function releaseLocks(databases, lockIds, error) {
+  await Promise.all(lockIds.map((lockId) => databases.deleteDocument({
+    databaseId: process.env.APPWRITE_DATABASE_ID,
+    collectionId: 'booking_locks',
+    documentId: lockId,
+  }).catch((caught) => {
+    if (caught?.code !== 404) {
+      error(`Booking lock cleanup failed (${caught instanceof Error ? caught.name : 'unknown error'}).`)
+      throw caught
+    }
+  })))
+}
+
+async function createBookingLock(databases, booking, lockId, error) {
+  const create = () => databases.createDocument({
+    databaseId: process.env.APPWRITE_DATABASE_ID,
+    collectionId: 'booking_locks',
+    documentId: lockId,
+    data: { bookingId: booking.$id },
+    permissions: internalPermissions(),
+  })
+
+  try {
+    await create()
+    return
+  } catch (caught) {
+    if (caught?.code !== 409) throw caught
+  }
+
+  const existingLock = await databases.getDocument({
+    databaseId: process.env.APPWRITE_DATABASE_ID,
+    collectionId: 'booking_locks',
+    documentId: lockId,
+  })
+  let existingBooking
+  try {
+    existingBooking = await databases.getDocument({
+      databaseId: process.env.APPWRITE_DATABASE_ID,
+      collectionId: 'bookings',
+      documentId: existingLock.bookingId,
+    })
+  } catch (caught) {
+    if (caught?.code !== 404) throw caught
+  }
+
+  const pendingExpired = existingBooking?.status === 'pending'
+    && Date.parse(existingBooking.$createdAt) < Date.now() - 2 * 60 * 1000
+  const expired = !existingBooking
+    || existingBooking.status === 'cancelled'
+    || Date.parse(existingBooking.endsAt) <= Date.now()
+    || pendingExpired
+  if (!expired) throw Object.assign(new Error('The selected time is no longer available.'), { code: 409 })
+
+  if (existingBooking?.status === 'pending') {
+    await databases.updateDocument({
+      databaseId: process.env.APPWRITE_DATABASE_ID,
+      collectionId: 'bookings',
+      documentId: existingBooking.$id,
+      data: { status: 'cancelled' },
+    })
+  }
+
+  await releaseLocks(databases, lockDocumentIds(
+    existingBooking?.startsAt || booking.startsAt,
+    existingBooking?.endsAt || booking.endsAt,
+    existingBooking?.bufferMin || 0,
+  ), error)
+  await create()
 }
 
 async function loadDaySlots(databases, { date, meetingTypeId, timeZone }) {
@@ -95,7 +177,27 @@ async function loadDaySlots(databases, { date, meetingTypeId, timeZone }) {
   ])
 
   if (!meetingType.active) return []
-  if (!Number.isInteger(meetingType.durationMin) || meetingType.durationMin < 5 || meetingType.durationMin > 480) return []
+  if (!Number.isInteger(meetingType.durationMin) || meetingType.durationMin < 15 || meetingType.durationMin > 480 || meetingType.durationMin % 15 !== 0) return []
+  const staleBefore = Date.now() - 2 * 60 * 1000
+  const stalePending = bookingsResult.documents.filter((booking) =>
+    booking.status === 'pending' && Date.parse(booking.$createdAt) < staleBefore)
+  await Promise.all(stalePending.map(async (booking) => {
+    const lockIds = lockDocumentIds(booking.startsAt, booking.endsAt, booking.bufferMin)
+    await Promise.all(lockIds.map((lockId) => databases.deleteDocument({
+      databaseId: process.env.APPWRITE_DATABASE_ID,
+      collectionId: 'booking_locks',
+      documentId: lockId,
+    }).catch((caught) => {
+      if (caught?.code !== 404) throw caught
+    })))
+    await databases.updateDocument({
+      databaseId: process.env.APPWRITE_DATABASE_ID,
+      collectionId: 'bookings',
+      documentId: booking.$id,
+      data: { status: 'cancelled' },
+    })
+  }))
+  const staleIds = new Set(stalePending.map((booking) => booking.$id))
   const weeklyRules = rulesResult.documents.filter((rule) => !rule.meetingTypeIds?.length || rule.meetingTypeIds.includes(meetingTypeId))
   const extras = exceptionsResult.documents.filter((item) => item.type === 'extra' && item.startTime && item.endTime)
     .map((item) => ({ ...item, bufferMin: 0, meetingTypeIds: [] }))
@@ -105,7 +207,8 @@ async function loadDaySlots(databases, { date, meetingTypeId, timeZone }) {
     date,
     durationMin: meetingType.durationMin,
     rules,
-    bookings: bookingsResult.documents.filter((booking) => Date.parse(booking.endsAt) > bounds.start.getTime()),
+    bookings: bookingsResult.documents.filter((booking) =>
+      !staleIds.has(booking.$id) && Date.parse(booking.endsAt) > bounds.start.getTime()),
     blocked,
     timeZone,
   })
@@ -119,7 +222,7 @@ function icsDate(value) {
   return new Date(value).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
 }
 
-export function buildCalendar(booking, meetingName) {
+export function buildCalendar(booking, meetingName, { method = 'PUBLISH', status = 'CONFIRMED', sequence = 0 } = {}) {
   const siteUrl = assertSiteUrl()
   const uid = `${booking.$id}@${new URL(siteUrl).hostname}`
   const lines = [
@@ -127,14 +230,16 @@ export function buildCalendar(booking, meetingName) {
     'VERSION:2.0',
     'PRODID:-//Ismail Software House//Consultation//EN',
     'CALSCALE:GREGORIAN',
-    'METHOD:PUBLISH',
+    `METHOD:${method}`,
     'BEGIN:VEVENT',
     `UID:${escapeIcs(uid)}`,
     `DTSTAMP:${icsDate(new Date().toISOString())}`,
     `DTSTART:${icsDate(booking.startsAt)}`,
     `DTEND:${icsDate(booking.endsAt)}`,
+    `SEQUENCE:${sequence}`,
+    `STATUS:${status}`,
     `SUMMARY:${escapeIcs(`Ismail Software House consultation — ${meetingName}`)}`,
-    `DESCRIPTION:${escapeIcs(booking.topic || 'Consultation with Ismail Software House')}`,
+    'DESCRIPTION:Consultation with Ismail Software House',
     `LOCATION:${escapeIcs(booking.meetingUrl || '')}`,
     `URL:${escapeIcs(booking.meetingUrl || '')}`,
     'END:VEVENT',
@@ -166,6 +271,7 @@ async function checkBookingRateLimit(databases, requestHash, email) {
 
 export async function listMeetingTypes(res, error) {
   try {
+    const timeZone = configuredTimeZone()
     const databases = getDatabases()
     const result = await databases.listDocuments({
       databaseId: process.env.APPWRITE_DATABASE_ID,
@@ -173,7 +279,10 @@ export async function listMeetingTypes(res, error) {
       queries: [Query.equal('active', true), Query.limit(100)],
     })
     return response(res, 200, {
-      meetingTypes: result.documents.map(({ $id, name, durationMin, description }) => ({ id: $id, name, durationMin, description })),
+      timezone: timeZone,
+      meetingTypes: result.documents
+        .filter(({ durationMin }) => Number.isInteger(durationMin) && durationMin >= 15 && durationMin <= 480 && durationMin % 15 === 0)
+        .map(({ $id, name, durationMin, description }) => ({ id: $id, name, durationMin, description })),
     })
   } catch (caught) {
     error(`Meeting type lookup failed (${caught instanceof Error ? caught.name : 'unknown error'}).`)
@@ -236,7 +345,7 @@ export async function createBooking(input, req, res, log, error) {
     const manageToken = randomBytes(32).toString('base64url')
     const roomToken = randomBytes(20).toString('hex')
     const meetingUrl = `https://meet.jit.si/ish-consult-${roomToken}`
-    const slotKey = createHash('sha256').update(slot.startsAt).digest('hex')
+    const lockIds = lockDocumentIds(slot.startsAt, slot.endsAt, slot.bufferMin)
     const data = {
       ref,
       meetingTypeId: values.meetingTypeId,
@@ -251,18 +360,73 @@ export async function createBooking(input, req, res, log, error) {
       rescheduleToken: manageToken,
       manageExpiresAt: new Date(Date.parse(slot.endsAt) + 90 * 24 * 60 * 60 * 1000).toISOString(),
       requestHash,
-      slotKey,
+      bufferMin: slot.bufferMin,
     }
 
+    let lead
     try {
       booking = await databases.createDocument({
         databaseId: process.env.APPWRITE_DATABASE_ID,
         collectionId: 'bookings',
         documentId: 'unique()',
-        data,
+        data: { ...data, status: 'pending' },
         permissions: internalPermissions(),
       })
     } catch (caught) {
+      if (caught?.code === 409) return response(res, 409, { error: 'That time was just booked. Please choose another slot.' })
+      throw caught
+    }
+
+    const acquiredLocks = []
+    try {
+      for (const lockId of lockIds) {
+        await createBookingLock(databases, booking, lockId, error)
+        acquiredLocks.push(lockId)
+      }
+
+      const leadRef = await uniqueReference(databases, 'leads', 'L')
+      lead = await databases.createDocument({
+        databaseId: process.env.APPWRITE_DATABASE_ID,
+        collectionId: 'leads',
+        documentId: 'unique()',
+        data: {
+          ref: leadRef,
+          name: values.name,
+          email,
+          phone: values.phone,
+          company: values.company,
+          source: 'booking',
+          service: values.service,
+          message: values.projectBrief,
+          status: 'Meeting booked',
+          requestHash,
+        },
+        permissions: adminPermissions(),
+      })
+      booking = await databases.updateDocument({
+        databaseId: process.env.APPWRITE_DATABASE_ID,
+        collectionId: 'bookings',
+        documentId: booking.$id,
+        data: { status: 'confirmed', leadId: lead.$id },
+      })
+    } catch (caught) {
+      await releaseLocks(databases, acquiredLocks, error).catch(() => {})
+      if (lead) {
+        await databases.deleteDocument({
+          databaseId: process.env.APPWRITE_DATABASE_ID,
+          collectionId: 'leads',
+          documentId: lead.$id,
+        }).catch((cleanupError) => {
+          error(`Lead cleanup failed (${cleanupError instanceof Error ? cleanupError.name : 'unknown error'}).`)
+        })
+      }
+      await databases.deleteDocument({
+        databaseId: process.env.APPWRITE_DATABASE_ID,
+        collectionId: 'bookings',
+        documentId: booking.$id,
+      }).catch((cleanupError) => {
+        error(`Pending booking cleanup failed (${cleanupError instanceof Error ? cleanupError.name : 'unknown error'}).`)
+      })
       if (caught?.code === 409) return response(res, 409, { error: 'That time was just booked. Please choose another slot.' })
       throw caught
     }
@@ -331,16 +495,54 @@ export async function cancelBooking(input, res, error, log) {
     const databases = getDatabases()
     const booking = await findManageableBooking(databases, parsed.data.token)
     if (!booking) return response(res, 404, { error: 'This booking link is invalid.' })
-    if (booking.status === 'cancelled') return response(res, 200, { ref: booking.ref, status: 'cancelled' })
-    if (Date.parse(booking.startsAt) <= Date.now()) return response(res, 409, { error: 'A meeting that has already started cannot be cancelled online.' })
-    await databases.updateDocument({
-      databaseId: process.env.APPWRITE_DATABASE_ID,
-      collectionId: 'bookings',
-      documentId: booking.$id,
-      data: { status: 'cancelled', slotKey: `cancelled-${booking.$id}` },
-    })
-    log(`Consultation booking cancelled: ${booking.ref}`)
-    return response(res, 200, { ref: booking.ref, status: 'cancelled' })
+    if (booking.status !== 'cancelled') {
+      if (Date.parse(booking.startsAt) <= Date.now()) return response(res, 409, { error: 'A meeting that has already started cannot be cancelled online.' })
+      await databases.updateDocument({
+        databaseId: process.env.APPWRITE_DATABASE_ID,
+        collectionId: 'bookings',
+        documentId: booking.$id,
+        data: { status: 'cancelled' },
+      })
+    }
+    const lockIds = lockDocumentIds(booking.startsAt, booking.endsAt, booking.bufferMin)
+    await releaseLocks(databases, lockIds, error)
+    let notificationSent = false
+    if (booking.status !== 'cancelled') {
+      try {
+        const mailer = createMailer()
+        await mailer.verify()
+        const meetingType = await databases.getDocument({
+          databaseId: process.env.APPWRITE_DATABASE_ID,
+          collectionId: 'meeting_types',
+          documentId: booking.meetingTypeId,
+        })
+        const cancellationCalendar = buildCalendar(booking, meetingType.name, {
+          method: 'CANCEL',
+          status: 'CANCELLED',
+          sequence: 1,
+        })
+        await Promise.all([
+          mailer.sendMail({
+            from: process.env.MAIL_FROM_SALES,
+            to: booking.email,
+            subject: `Consultation cancelled (${booking.ref})`,
+            text: `Your consultation ${booking.ref} has been cancelled.`,
+            icalEvent: { filename: `${booking.ref}-cancelled.ics`, method: 'CANCEL', content: cancellationCalendar },
+          }),
+          mailer.sendMail({
+            from: process.env.MAIL_FROM_SALES,
+            to: process.env.ADMIN_NOTIFY_EMAIL,
+            subject: `Consultation cancelled · ${booking.ref}`,
+            text: `Consultation ${booking.ref} for ${booking.name} (${booking.email}) has been cancelled.`,
+          }),
+        ])
+        notificationSent = true
+      } catch (mailError) {
+        error(`Booking was cancelled, but cancellation email delivery failed (${mailError instanceof Error ? mailError.name : 'unknown error'}).`)
+      }
+      log(`Consultation booking cancelled: ${booking.ref}`)
+    }
+    return response(res, 200, { ref: booking.ref, status: 'cancelled', notificationSent })
   } catch (caught) {
     error(`Booking cancellation failed (${caught instanceof Error ? caught.name : 'unknown error'}).`)
     return response(res, 500, { error: 'This booking could not be cancelled. Please contact the team.' })

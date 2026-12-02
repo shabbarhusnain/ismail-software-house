@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, CalendarDays, Check, Download, LoaderCircle, Send, Video } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { bookingSchema, contactSchema } from './leadSchema'
@@ -16,6 +16,7 @@ import {
   submitContact,
 } from '../../services/leadIntake'
 import { getPublicConfig } from '../../config/env'
+import { getPublishedServices } from '../../services/publicContent'
 import './leadCapture.css'
 
 const blankBooking: BookingSubmission = {
@@ -103,14 +104,22 @@ export function BookingPage() {
   const meetingTypeId = watch('meetingTypeId')
   const selectedStart = watch('startsAt')
   const types = useQuery({ queryKey: ['booking-meeting-types'], queryFn: getMeetingTypes })
+  const services = useQuery({ queryKey: ['booking-services'], queryFn: getPublishedServices })
+  const timezone = types.data?.timezone || defaultTimezone
   const slots = useQuery({
-    queryKey: ['booking-slots', date, meetingTypeId, defaultTimezone],
-    queryFn: () => getMeetingSlots({ date, meetingTypeId, timezone: defaultTimezone }),
+    queryKey: ['booking-slots', date, meetingTypeId, timezone],
+    queryFn: () => getMeetingSlots({ date, meetingTypeId, timezone }),
     enabled: step === 1 && Boolean(date && meetingTypeId),
     retry: false,
   })
-  const today = localDate(defaultTimezone)
+  const today = localDate(timezone)
   const lastDay = dateAfter(today, 60)
+
+  useEffect(() => {
+    if (!types.data) return
+    setValue('timezone', types.data.timezone)
+    setValue('date', localDate(types.data.timezone))
+  }, [setValue, types.data])
 
   async function nextStep() {
     setSubmitError('')
@@ -144,12 +153,10 @@ export function BookingPage() {
         {step === 0 && <div className="lead-step">
           <label className="lead-field">
             <span>Which area best describes your project?</span>
-            <select {...register('service')} aria-invalid={Boolean(errors.service)}>
-              <option value="">Select a project area</option>
-              <option>Web Development</option><option>Web Apps & SaaS</option><option>Mobile Apps</option>
-              <option>Backend & APIs</option><option>Custom Software & Internal Tools</option>
-              <option>UI/UX Design</option><option>Maintenance & Support</option><option>Technical Consulting</option>
-            </select>
+            <input list="published-booking-services" placeholder="Choose or describe a project area" {...register('service')} aria-invalid={Boolean(errors.service)} />
+            <datalist id="published-booking-services">
+              {services.data?.map((service) => <option key={String(service.$id)} value={String(service.name)} />)}
+            </datalist>
             {errors.service && <small className="field-error">{errors.service.message}</small>}
           </label>
           <label className="lead-field">
@@ -167,14 +174,14 @@ export function BookingPage() {
               <span>Consultation type</span>
               <select {...register('meetingTypeId', { onChange: () => setValue('startsAt', '', { shouldValidate: true }) })} aria-invalid={Boolean(errors.meetingTypeId)}>
                 <option value="">Choose a consultation</option>
-                {types.data.map((meeting) => <option value={meeting.id} key={meeting.id}>{meeting.name} · {meeting.durationMin} min</option>)}
+                {types.data.meetingTypes.map((meeting) => <option value={meeting.id} key={meeting.id}>{meeting.name} · {meeting.durationMin} min</option>)}
               </select>
               {errors.meetingTypeId && <small className="field-error">{errors.meetingTypeId.message}</small>}
             </label>
             <label className="lead-field">
               <span>Choose a date</span>
               <input type="date" min={today} max={lastDay} {...register('date', { onChange: () => setValue('startsAt', '', { shouldValidate: true }) })} />
-              <small className="timezone-note">Times shown in {defaultTimezone}.</small>
+              <small className="timezone-note">Times shown in {timezone}.</small>
             </label>
             <div className="lead-field">
               <span>Available times</span>
@@ -184,7 +191,7 @@ export function BookingPage() {
               {slots.data && slots.data.length > 0 && <div className="slot-grid">
                 {slots.data.map((slot) => {
                   const selected = selectedStart === slot.startsAt
-                  const label = new Intl.DateTimeFormat('en', { timeZone: defaultTimezone, hour: 'numeric', minute: '2-digit' }).format(new Date(slot.startsAt))
+                  const label = new Intl.DateTimeFormat('en', { timeZone: timezone, hour: 'numeric', minute: '2-digit' }).format(new Date(slot.startsAt))
                   return <button type="button" className={selected ? 'slot-button selected' : 'slot-button'} key={slot.startsAt} aria-pressed={selected} onClick={() => setValue('startsAt', slot.startsAt, { shouldValidate: true })}>{label}</button>
                 })}
               </div>}
@@ -197,7 +204,7 @@ export function BookingPage() {
           </div>
         </div>}
         {step === 2 && <div className="lead-step">
-          <p className="booking-selection"><CalendarDays size={17} /> {selectedStart ? new Intl.DateTimeFormat('en', { timeZone: defaultTimezone, dateStyle: 'full', timeStyle: 'short' }).format(new Date(selectedStart)) : 'Select a time'} · {defaultTimezone}</p>
+          <p className="booking-selection"><CalendarDays size={17} /> {selectedStart ? new Intl.DateTimeFormat('en', { timeZone: timezone, dateStyle: 'full', timeStyle: 'short' }).format(new Date(selectedStart)) : 'Select a time'} · {timezone}</p>
           <div className="lead-form-grid">
             <TextField label="Name" autoComplete="name" {...register('name')} error={errors.name?.message} />
             <TextField label="Work email" type="email" autoComplete="email" {...register('email')} error={errors.email?.message} />
@@ -233,7 +240,7 @@ export function BookingConfirmedPage() {
   })
   const cancel = useMutation({
     mutationFn: () => cancelBooking(token),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['booking-management', token] }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['booking-management', token] }),
   })
   const meetingDate = useMemo(() => booking.data
     ? new Intl.DateTimeFormat('en', { timeZone: booking.data.timezone, dateStyle: 'full', timeStyle: 'short' }).format(new Date(booking.data.startsAt))
@@ -280,6 +287,7 @@ export function BookingConfirmedPage() {
             }}>{cancel.isPending ? 'Cancelling...' : 'Cancel booking'}</button>
           </div>
           {cancel.isError && <FormError message={cancel.error instanceof Error ? cancel.error.message : 'This booking could not be cancelled.'} />}
+          {cancel.data?.status === 'cancelled' && !cancel.data.notificationSent && <FormError message="The booking is cancelled, but cancellation email delivery failed. Please contact our team to confirm." />}
           <p className="manage-note">Manage booking: <Link to={`/booking/confirmed?token=${encodeURIComponent(booking.data.manageToken)}`}>open your secure booking link</Link>. Save this link to review or cancel the consultation later.</p>
         </>}
       </>}

@@ -69,7 +69,7 @@ The public website uses one Appwrite Function, `public-gateway`, with `Execute a
 
 The booking flow is project brief → consultation type/date/time → contact details → confirmation. Public visitors book consultations rather than starting projects or requesting instant estimates. Contact is reserved for general questions. Project brief, contact details, and booking records are stored in the internal collections with team-only permissions. The gateway revalidates input, honors the honeypot, rate-limits contact/booking submissions, calculates slots from weekly rules and exceptions, checks existing bookings, and generates a random Jitsi room and ICS calendar data.
 
-Seeded availability defaults to one 30-minute discovery consultation, Monday-Friday, 09:00-17:00 Asia/Karachi, with a 15-minute buffer. Run `npm run appwrite:setup` to add the `slotKey` index and booking-management expiry field, then `npm run appwrite:seed` to add the defaults. Adjust meeting types and availability through Appwrite before launch. The gateway repeats its slot check at booking time, and the unique booking `slotKey` index prevents simultaneous submissions from claiming the same start time.
+Seeded availability defaults to one 30-minute discovery consultation, Monday-Friday, 09:00-17:00 Asia/Karachi, with a 15-minute buffer. Run `npm run appwrite:setup` to add the booking, rate-limit, and slot-lock schema, then `npm run appwrite:seed` to add the defaults. Adjust meeting types and availability through Appwrite before launch. Meeting durations and buffers must be 15-minute increments. The gateway repeats its slot check at booking time and atomically claims every 15-minute interval with internal `booking_locks` documents, preventing simultaneous overlapping bookings (including different meeting lengths).
 
 #### Deployment sheet
 
@@ -127,7 +127,7 @@ Set `projectId` in the root config to the existing Appwrite project before runni
 | `APPWRITE_API_KEY` | **Yes** | Function-only API key with the two document scopes listed above |
 | `APPWRITE_TEAM_ADMINS` | No | Admin team ID for private record permissions |
 | `APPWRITE_TEAM_STAFF` | No | Staff team ID for booking permissions |
-| `DEFAULT_TIMEZONE` | No | Company timezone used to calculate/display availability (for example `Asia/Karachi`) |
+| `DEFAULT_TIMEZONE` | No | Company timezone used to calculate/display availability (for example `Asia/Karachi`); the gateway returns this timezone to the UI |
 | `SMTP_HOST` | No | SMTP server hostname |
 | `SMTP_PORT` | No | SMTP port (typically 587 or 465) |
 | `SMTP_USER` | **Yes** | SMTP login username/credential |

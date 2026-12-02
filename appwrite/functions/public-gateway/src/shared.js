@@ -40,15 +40,16 @@ export async function withinRateLimit(databases, collectionId, requestHash, emai
     databases.listDocuments({
       databaseId,
       collectionId,
-      queries: [Query.equal('requestHash', requestHash), Query.greaterThan('$createdAt', since), Query.limit(5)],
+      queries: [Query.equal('requestHash', requestHash), Query.orderDesc('$createdAt'), Query.limit(5)],
     }),
     databases.listDocuments({
       databaseId,
       collectionId,
-      queries: [Query.equal('email', email), Query.greaterThan('$createdAt', since), Query.limit(3)],
+      queries: [Query.equal('email', email), Query.orderDesc('$createdAt'), Query.limit(3)],
     }),
   ])
-  return byIp.total < 5 && byEmail.total < 3
+  const recent = (documents) => documents.filter((document) => document.$createdAt >= since).length
+  return recent(byIp.documents) < 5 && recent(byEmail.documents) < 3
 }
 
 export async function uniqueReference(databases, collectionId, prefix) {
@@ -78,6 +79,15 @@ export function internalPermissions() {
   ]
 }
 
+export function adminPermissions() {
+  if (!process.env.APPWRITE_TEAM_ADMINS) throw new Error('Missing APPWRITE_TEAM_ADMINS.')
+  return [
+    Permission.read(Role.team(process.env.APPWRITE_TEAM_ADMINS)),
+    Permission.update(Role.team(process.env.APPWRITE_TEAM_ADMINS)),
+    Permission.delete(Role.team(process.env.APPWRITE_TEAM_ADMINS)),
+  ]
+}
+
 export function createMailer() {
   const required = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM_SALES', 'ADMIN_NOTIFY_EMAIL']
   const missing = required.filter((name) => !process.env[name])
@@ -94,7 +104,16 @@ export function createMailer() {
 
 export function assertSiteUrl() {
   if (!process.env.SITE_URL) throw new Error('Missing SITE_URL.')
-  return process.env.SITE_URL.replace(/\/$/, '')
+  let url
+  try {
+    url = new URL(process.env.SITE_URL)
+  } catch {
+    throw new Error('SITE_URL must be an absolute website URL.')
+  }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('SITE_URL must be an HTTP(S) origin without credentials, query, or fragment.')
+  }
+  return url.origin
 }
 
 export function isValidTimeZone(timeZone) {
@@ -158,10 +177,14 @@ export function zoneDayBounds(date, timeZone) {
 }
 
 export function generateSlots({ date, durationMin, rules, bookings = [], blocked = [], timeZone, now = new Date() }) {
-  if (!Number.isInteger(durationMin) || durationMin <= 0) return []
+  if (!Number.isInteger(durationMin) || durationMin <= 0 || durationMin % 15 !== 0) return []
   const slots = new Map()
   for (const rule of rules) {
     const bufferMin = Math.min(480, Math.max(0, Number(rule.bufferMin) || 0))
+    if (bufferMin % 15 !== 0) continue
+    const startMinute = Number(rule.startTime?.slice(3, 5))
+    const endMinute = Number(rule.endTime?.slice(3, 5))
+    if (startMinute % 15 !== 0 || endMinute % 15 !== 0) continue
     const startBoundary = dateTimeInZone(date, rule.startTime, timeZone)
     const endBoundary = dateTimeInZone(date, rule.endTime, timeZone)
     if (!startBoundary || !endBoundary || endBoundary <= startBoundary) continue
@@ -172,8 +195,8 @@ export function generateSlots({ date, durationMin, rules, bookings = [], blocked
       const overlapsBooking = bookings.some((booking) => {
         if (!['pending', 'confirmed', 'rescheduled'].includes(booking.status)) return false
         const busyStart = Date.parse(booking.startsAt)
-        const busyEnd = Date.parse(booking.endsAt)
-        return startsAt < busyEnd + bufferMin * 60_000 && endsAt + bufferMin * 60_000 > busyStart
+        const busyEnd = Date.parse(booking.endsAt) + Math.max(0, Number(booking.bufferMin) || 0) * 60_000
+        return startsAt < busyEnd && endsAt + bufferMin * 60_000 > busyStart
       })
       if (overlapsBooking) continue
       const overlapsBlock = blocked.some((exception) => {
@@ -184,7 +207,12 @@ export function generateSlots({ date, durationMin, rules, bookings = [], blocked
       })
       if (!overlapsBlock) {
         const start = new Date(startsAt)
-        slots.set(start.toISOString(), { startsAt: start.toISOString(), endsAt: new Date(endsAt).toISOString() })
+        const existing = slots.get(start.toISOString())
+        slots.set(start.toISOString(), {
+          startsAt: start.toISOString(),
+          endsAt: new Date(endsAt).toISOString(),
+          bufferMin: Math.max(existing?.bufferMin || 0, bufferMin),
+        })
       }
     }
   }

@@ -8,6 +8,7 @@ const projectId = process.env.APPWRITE_PROJECT_ID
 const apiKey = process.env.APPWRITE_API_KEY
 const databaseId = process.env.APPWRITE_DATABASE_ID
 const adminTeamId = process.env.APPWRITE_TEAM_ADMINS
+const staffTeamId = process.env.APPWRITE_TEAM_STAFF
 
 for (const [name, value] of Object.entries({
   APPWRITE_ENDPOINT: endpoint,
@@ -15,6 +16,7 @@ for (const [name, value] of Object.entries({
   APPWRITE_API_KEY: apiKey,
   APPWRITE_DATABASE_ID: databaseId,
   APPWRITE_TEAM_ADMINS: adminTeamId,
+  APPWRITE_TEAM_STAFF: staffTeamId,
 })) {
   if (!value) throw new Error(`Missing required server environment variable: ${name}`)
 }
@@ -22,8 +24,16 @@ for (const [name, value] of Object.entries({
 const client = new Client().setEndpoint(endpoint).setProject(projectId).setKey(apiKey)
 const databases = new Databases(client)
 const admin = Role.team(adminTeamId)
+const staff = Role.team(staffTeamId)
 const publicRead = [Permission.read(Role.any())]
 const adminWrite = [Permission.update(admin), Permission.delete(admin)]
+const teamManagedPermissions = [
+  Permission.read(admin),
+  Permission.read(staff),
+  Permission.update(admin),
+  Permission.update(staff),
+  Permission.delete(admin),
+]
 
 async function seedDocument(collectionId, id, data, permissions = [...publicRead, ...adminWrite]) {
   try {
@@ -98,11 +108,11 @@ async function main() {
   }
 
   for (const [id, name, durationMin, description] of meetingTypes) {
-    created += await seedDocument('meeting_types', id, { name, durationMin, description, active: true }) ? 1 : 0
+    created += await seedDocument('meeting_types', id, { name, durationMin, description, active: true }, teamManagedPermissions) ? 1 : 0
   }
 
   for (const rule of availabilityRules) {
-    created += await seedDocument('availability_rules', rule.id, rule, [Permission.read(admin), ...adminWrite]) ? 1 : 0
+    created += await seedDocument('availability_rules', rule.id, rule, teamManagedPermissions) ? 1 : 0
   }
 
   const settings = [
@@ -125,7 +135,7 @@ async function main() {
 
   const allCollections = [
     'profiles', 'organizations', 'org_members', 'leads', 'meeting_types', 'availability_rules',
-    'availability_exceptions', 'bookings', 'proposals', 'projects', 'milestones', 'tasks',
+    'availability_exceptions', 'bookings', 'booking_locks', 'proposals', 'projects', 'milestones', 'tasks',
     'deliverables', 'approvals', 'change_requests', 'documents', 'project_updates', 'budget_lines',
     'project_finance_internal', 'internal_notes', 'risk_register', 'expenses', 'invoices', 'payments',
     'threads', 'messages', 'tickets', 'notifications', 'services', 'case_studies', 'testimonials',

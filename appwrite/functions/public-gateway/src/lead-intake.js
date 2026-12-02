@@ -3,10 +3,10 @@ import { Query } from 'node-appwrite'
 import { z } from 'zod'
 import {
   assertSiteUrl,
+  adminPermissions,
   createMailer,
   getDatabases,
   getRequestHash,
-  internalPermissions,
   response,
   withinRateLimit,
 } from './shared.js'
@@ -75,7 +75,7 @@ export async function submitContact(input, req, res, log, error) {
         trackingExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
         requestHash,
       },
-      permissions: internalPermissions(),
+      permissions: adminPermissions(),
     })
     createdRef = ref
     const trackingUrl = `${siteUrl}/request-tracking?token=${encodeURIComponent(trackingToken)}`

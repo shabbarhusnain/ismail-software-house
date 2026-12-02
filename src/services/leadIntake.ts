@@ -77,29 +77,54 @@ export async function submitContact(input: ContactSubmission): Promise<ContactRe
 
 export async function getContactTracking(token: string): Promise<ContactTracking> {
   if (token.length < 40 || token.length > 128) throw new Error('This tracking link is invalid or expired.')
-  return execute<ContactTracking>('tracking', { token })
+  return z.object({
+    ref: z.string().min(1),
+    status: z.string().min(1),
+    service: z.string(),
+    submittedAt: z.iso.datetime({ offset: true }),
+    updatedAt: z.iso.datetime({ offset: true }),
+  }).parse(await execute<unknown>('tracking', { token }))
 }
 
-export async function getMeetingTypes(): Promise<MeetingType[]> {
-  const result = await execute<{ meetingTypes: MeetingType[] }>('booking.options')
-  return result.meetingTypes
+export async function getMeetingTypes(): Promise<{ timezone: string; meetingTypes: MeetingType[] }> {
+  const result = await execute<unknown>('booking.options')
+  return z.object({
+    timezone: z.string().min(1),
+    meetingTypes: z.array(z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+      durationMin: z.number().int().positive(),
+      description: z.string(),
+    })),
+  }).parse(result)
 }
 
 export async function getMeetingSlots(input: { date: string; meetingTypeId: string; timezone: string }): Promise<MeetingSlot[]> {
-  const result = await execute<{ slots: MeetingSlot[] }>('booking.slots', input)
-  return result.slots
+  const result = await execute<unknown>('booking.slots', input)
+  return z.object({
+    slots: z.array(z.object({ startsAt: z.iso.datetime(), endsAt: z.iso.datetime() })),
+  }).parse(result).slots
 }
 
 export async function createBooking(input: BookingSubmission): Promise<BookingDetails> {
   const payload = bookingSchema.parse(input)
-  return bookingDetailsSchema.parse(await execute<unknown>('booking.create', payload))
+  const result = bookingDetailsSchema.safeParse(await execute<unknown>('booking.create', payload))
+  if (!result.success) throw new Error('The server could not confirm the booking. Contact the team before trying again.')
+  return result.data
 }
 
 export async function getBooking(token: string): Promise<BookingDetails> {
   if (token.length < 40 || token.length > 128) throw new Error('This booking link is invalid.')
-  return bookingDetailsSchema.parse(await execute<unknown>('booking.manage', { token }))
+  const result = bookingDetailsSchema.safeParse(await execute<unknown>('booking.manage', { token }))
+  if (!result.success) throw new Error('The server returned invalid booking details. Contact the team.')
+  return result.data
 }
 
-export function cancelBooking(token: string): Promise<{ ref: string; status: string }> {
-  return execute<{ ref: string; status: string }>('booking.cancel', { token })
+export async function cancelBooking(token: string): Promise<{ ref: string; status: string; notificationSent: boolean }> {
+  const result = await execute<unknown>('booking.cancel', { token })
+  return z.object({
+    ref: z.string().min(1),
+    status: z.literal('cancelled'),
+    notificationSent: z.boolean(),
+  }).parse(result)
 }

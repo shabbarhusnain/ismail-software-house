@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import handler from '../src/main.js'
 import { contactSchema } from '../src/lead-intake.js'
-import { bookingSchema as consultationSchema, buildCalendar } from '../src/booking.js'
+import { bookingSchema as consultationSchema, buildCalendar, lockDocumentIds } from '../src/booking.js'
 import { dateTimeInZone, generateSlots } from '../src/shared.js'
 
 test('contact requests accept only general contact fields', () => {
@@ -54,6 +54,12 @@ test('availability uses meeting length, buffer, bookings, and blocked exceptions
   assert.deepEqual(slots.map((slot) => slot.startsAt), ['2026-12-01T04:00:00.000Z'])
 })
 
+test('overlapping booking intervals share atomic lock IDs', () => {
+  const first = lockDocumentIds('2026-12-01T04:00:00.000Z', '2026-12-01T04:30:00.000Z', 15)
+  const second = lockDocumentIds('2026-12-01T04:15:00.000Z', '2026-12-01T04:45:00.000Z', 15)
+  assert.ok(first.some((lockId) => second.includes(lockId)))
+})
+
 test('nonexistent local daylight-saving times are rejected', () => {
   assert.equal(dateTimeInZone('2026-03-08', '02:30', 'America/New_York'), null)
 })
@@ -68,18 +74,37 @@ test('calendar output has valid CRLF framing and escapes user text', () => {
     meetingUrl: 'https://meet.jit.si/room',
   }, 'Discovery consultation')
   assert.match(ics, /BEGIN:VCALENDAR\r\n/)
-  assert.match(ics, /DESCRIPTION:A\\, brief\\nwith details\r\n/)
+  assert.match(ics, /DESCRIPTION:Consultation with Ismail Software House\r\n/)
+  assert.doesNotMatch(ics, /A\\, brief/)
   assert.match(ics, /END:VCALENDAR\r\n$/)
+  const cancellation = buildCalendar({
+    $id: 'booking-1',
+    startsAt: '2026-12-01T04:00:00.000Z',
+    endsAt: '2026-12-01T04:30:00.000Z',
+  }, 'Discovery consultation', { method: 'CANCEL', status: 'CANCELLED', sequence: 1 })
+  assert.match(cancellation, /METHOD:CANCEL\r\n/)
+  assert.match(cancellation, /STATUS:CANCELLED\r\n/)
 })
 
 test('honeypot submissions exit before persistence', async () => {
   let status
   let body
   const result = await handler({
-    req: { bodyJson: { action: 'booking.create', website: 'bot-filled' }, headers: {} },
+    req: { method: 'POST', bodyJson: { action: 'booking.create', website: 'bot-filled' }, headers: {} },
     res: { json(value, code) { body = value; status = code; return { status, body } } },
     log() {},
     error() {},
+  })
+
+  test('gateway rejects non-POST requests', async () => {
+    let status
+    await handler({
+      req: { method: 'GET', bodyJson: { action: 'booking.options' }, headers: {} },
+      res: { json(_value, code) { status = code; return code } },
+      log() {},
+      error() {},
+    })
+    assert.equal(status, 405)
   })
   assert.equal(status, 202)
   assert.deepEqual(body, { accepted: true })

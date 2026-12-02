@@ -14,12 +14,13 @@ export async function trackContact(input, res, error) {
       collectionId: 'leads',
       queries: [
         Query.equal('trackingToken', parsed.data.token),
-        Query.greaterThan('trackingExpiresAt', new Date().toISOString()),
         Query.limit(1),
       ],
     })
     const lead = result.documents[0]
-    if (!lead) return response(res, 404, { error: 'This tracking link is invalid or expired.' })
+    if (!lead || Date.parse(lead.trackingExpiresAt) <= Date.now()) {
+      return response(res, 404, { error: 'This tracking link is invalid or expired.' })
+    }
     return response(res, 200, {
       ref: lead.ref,
       status: lead.status,

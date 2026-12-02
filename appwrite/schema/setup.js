@@ -87,6 +87,10 @@ async function ensureAttribute(collectionId, attribute) {
       await databases.createEnumAttribute(databaseId, collectionId, attribute.key, attribute.elements, attribute.required, attribute.default ?? null, attribute.array || false)
     }
   }
+  await waitForProvisioning(
+    () => databases.getAttribute(databaseId, collectionId, attribute.key),
+    `Attribute ${collectionId}.${attribute.key}`,
+  )
 }
 
 async function ensureIndex(collectionId, index) {
@@ -96,8 +100,15 @@ async function ensureIndex(collectionId, index) {
     if (error?.code !== 404) throw error
   }
   const indexes = await databases.listIndexes(databaseId, collectionId)
-  if (indexes.indexes.some((item) => item.key === index.key)) return
-  await databases.createIndex(databaseId, collectionId, index.key, index.type || 'key', index.attributes, index.orders || index.attributes.map(() => 'ASC'))
+  if (!indexes.indexes.some((item) => item.key === index.key)) {
+    await databases.createIndex(databaseId, collectionId, index.key, index.type || 'key', index.attributes, index.orders || index.attributes.map(() => 'ASC'))
+  }
+  await waitForProvisioning(async () => {
+    const current = await databases.listIndexes(databaseId, collectionId)
+    const found = current.indexes.find((item) => item.key === index.key)
+    if (!found) throw new Error(`Index ${collectionId}.${index.key} was not returned after creation.`)
+    return found
+  }, `Index ${collectionId}.${index.key}`)
 }
 
 const str = (key, size = 255, required = false, options = {}) => ({ key, type: 'string', size, required, ...options })
@@ -110,6 +121,20 @@ const email = (key, required = false, options = {}) => ({ key, type: 'email', re
 const url = (key, required = false, options = {}) => ({ key, type: 'url', required, ...options })
 const enm = (key, elements, required = false, options = {}) => ({ key, type: 'enum', elements, required, ...options })
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitForProvisioning(load, label) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const resource = await load()
+    if (resource.status === 'available') return
+    if (resource.status === 'failed') throw new Error(`${label} provisioning failed.`)
+    await sleep(1000)
+  }
+  throw new Error(`${label} did not become available before timeout.`)
+}
+
 const publicRead = [
   Permission.read(Role.any()),
   Permission.create(adminTeam),
@@ -121,11 +146,12 @@ const collections = [
   ['profiles', 'Profiles', adminAndStaff, [str('userId', 36, true), str('name'), str('phone'), str('avatarFileId', 36), str('timezone'), text('notificationPrefs'), date('lastSeenAt')], ['userId']],
   ['organizations', 'Organizations', adminAndStaff, [str('name', 255, true), str('industry'), url('website'), str('country'), email('billingEmail'), text('address'), enm('status', ['active', 'paused', 'archived'], false, { default: 'active' })], ['status']],
   ['org_members', 'Organization Members', adminAndStaff, [str('orgId', 36, true), str('userId', 36, true), enm('role', ['owner', 'manager', 'member', 'viewer'], true)], ['orgId', 'userId']],
-  ['leads', 'Leads', adminOnly, [str('ref', 64, true), str('name', 255, true), email('email', true), str('phone'), str('company'), str('source'), str('utm'), str('service'), str('budgetRange'), str('timeline'), str('features', 255, false, { array: true }), text('message'), str('attachmentIds', 36, false, { array: true }), enm('status', ['New', 'Contacted', 'Meeting booked', 'Proposal sent', 'Won', 'Lost'], true), str('assignedTo', 36), int('score'), date('nextFollowUpAt'), str('trackingToken', 128), date('trackingExpiresAt'), str('requestHash', 64), str('convertedOrgId', 36)], ['ref', 'email', 'status', 'trackingToken', 'trackingExpiresAt', 'requestHash', 'nextFollowUpAt']],
+  ['leads', 'Leads', adminOnly, [str('ref', 64, true), str('name', 255, true), email('email', true), str('phone'), str('company'), str('source'), str('utm'), str('service'), str('budgetRange'), str('timeline'), str('features', 255, false, { array: true }), text('message'), str('attachmentIds', 36, false, { array: true }), enm('status', ['New', 'Contacted', 'Meeting booked', 'Proposal sent', 'Won', 'Lost'], true), str('assignedTo', 36), int('score'), date('nextFollowUpAt'), str('trackingToken', 128), date('trackingExpiresAt'), str('requestHash', 64), str('convertedOrgId', 36)], ['ref', 'email', 'status', 'trackingToken', 'trackingExpiresAt', 'requestHash', 'nextFollowUpAt', { key: 'uq_lead_ref', type: 'unique', attributes: ['ref'] }]],
   ['meeting_types', 'Meeting Types', adminAndStaff, [str('name', 255, true), int('durationMin', true), text('description'), bool('active', false, { default: true })], ['active']],
   ['availability_rules', 'Availability Rules', adminAndStaff, [int('weekday', true), str('startTime', 8, true), str('endTime', 8, true), int('bufferMin'), str('meetingTypeIds', 36, false, { array: true })], ['weekday']],
   ['availability_exceptions', 'Availability Exceptions', adminAndStaff, [date('date', true), enm('type', ['blocked', 'extra'], true), str('startTime', 8), str('endTime', 8)], ['date']],
-  ['bookings', 'Bookings', adminAndStaff, [str('ref', 64, true), str('leadId', 36), str('userId', 36), str('meetingTypeId', 36, true), date('startsAt', true), date('endsAt', true), str('timezone', 64, true), str('name', 255, true), email('email', true), text('topic'), url('meetingUrl'), enm('status', ['pending', 'confirmed', 'rescheduled', 'cancelled', 'completed'], true), str('rescheduleToken', 128), date('manageExpiresAt'), str('requestHash', 64), str('slotKey', 64)], ['ref', 'email', 'startsAt', 'status', 'rescheduleToken', 'manageExpiresAt', 'requestHash', { key: 'uq_slotKey', type: 'unique', attributes: ['slotKey'] }]],
+  ['bookings', 'Bookings', adminAndStaff, [str('ref', 64, true), str('leadId', 36), str('userId', 36), str('meetingTypeId', 36, true), date('startsAt', true), date('endsAt', true), str('timezone', 64, true), str('name', 255, true), email('email', true), text('topic'), url('meetingUrl'), enm('status', ['pending', 'confirmed', 'rescheduled', 'cancelled', 'completed'], true), str('rescheduleToken', 128), date('manageExpiresAt'), str('requestHash', 64), int('bufferMin', false, { default: 0 })], ['ref', 'email', 'startsAt', 'status', 'rescheduleToken', 'manageExpiresAt', 'requestHash', { key: 'uq_booking_ref', type: 'unique', attributes: ['ref'] }]],
+  ['booking_locks', 'Booking Slot Locks (Internal)', adminAndStaff, [str('bookingId', 36, true)], []],
   ['proposals', 'Proposals', adminAndStaff, [str('ref', 64, true), str('leadId', 36), str('orgId', 36), str('title', 255, true), int('version', false, { default: 1 }), text('items'), text('phases'), float('total', true), str('currency', 8, true), date('validUntil', true), text('terms'), enm('status', ['draft', 'sent', 'viewed', 'accepted', 'declined', 'expired'], true), text('acceptance'), str('pdfFileId', 36)], ['ref', 'orgId', 'status']],
   ['projects', 'Projects', adminAndStaff, [str('ref', 64, true), str('orgId', 36, true), str('name', 255, true), str('type'), enm('status', ['draft', 'active', 'paused', 'completed', 'archived'], true), str('phase'), date('startDate'), date('plannedEndDate'), date('baselineEndDate'), date('actualEndDate'), float('progressPct'), enm('health', ['On track', 'At risk', 'Delayed', 'Waiting on client'], true), float('contractValue'), str('currency', 8), text('summary'), text('links'), str('templateId', 36), str('tags', 255, false, { array: true })], ['orgId', 'status', 'health']],
   ['milestones', 'Milestones', adminAndStaff, [str('projectId', 36, true), str('title', 255, true), text('description'), int('order', true), float('weight', true), date('plannedStart'), date('plannedEnd'), date('actualEnd'), enm('status', ['Not started', 'In progress', 'In review', 'Approved', 'Blocked'], true), float('paymentPercent'), str('invoiceId', 36), bool('requiresClientAction'), enm('visibility', ['internal', 'client'], true)], ['projectId', 'plannedEnd', 'status']],

@@ -7,6 +7,10 @@ import { trackContact } from './tracking.js'
 const actionSchema = z.object({ action: z.string().min(1).max(64) })
 
 export default async ({ req, res, log, error }) => {
+  if (req.method && req.method.toUpperCase() !== 'POST') {
+    return response(res, 405, { error: 'Use POST for public gateway actions.' })
+  }
+
   let input
   try {
     input = parseBody(req)
