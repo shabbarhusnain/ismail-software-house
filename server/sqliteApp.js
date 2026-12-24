@@ -7,6 +7,7 @@ import cors from 'cors'
 import rateLimit from 'express-rate-limit'
 import { z } from 'zod'
 import { DatabaseSync } from 'node:sqlite'
+import * as argon2 from '@node-rs/argon2'
 import { loadServerConfig, ensureDataDirectory } from './config.js'
 
 const config = loadServerConfig()
@@ -102,6 +103,22 @@ db.exec(`
     request_hash TEXT NOT NULL, buffer_min INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS admin_sessions (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT UNIQUE NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ip_hash TEXT
+  );
+  CREATE TABLE IF NOT EXISTS audit_log (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    entity_id TEXT,
+    meta TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
   CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
   CREATE INDEX IF NOT EXISTS idx_leads_request_hash ON leads(request_hash);
@@ -695,6 +712,107 @@ app.post('/api/v1/booking/cancel', async (req, res) => {
   }
   processEmailOutbox()
   res.json({ ref: booking.ref, status: 'cancelled', notificationSent: false })
+})
+
+const adminLoginSchema = z.object({
+  email: z.email(),
+  password: z.string().min(8).max(128),
+})
+
+function audit(actor, action, entity, entityId, meta = {}) {
+  db.prepare(`
+    INSERT INTO audit_log(id,actor,action,entity,entity_id,meta)
+    VALUES(?,?,?,?,?,?)
+  `).run(crypto.randomUUID(), actor, action, entity, entityId || null, JSON.stringify(meta))
+}
+
+function adminAuth(req, res, next) {
+  const authorization = req.headers.authorization
+  if (!authorization?.startsWith('Bearer ')) return cleanError(res, 401, 'Authentication required.', 'UNAUTHORIZED')
+  const token = authorization.slice(7)
+  const session = db.prepare("SELECT * FROM admin_sessions WHERE token_hash=? AND expires_at>?")
+    .get(pepperHash(token), new Date().toISOString())
+  if (!session) return cleanError(res, 401, 'Authentication required.', 'UNAUTHORIZED')
+  req.admin = { id: session.id }
+  next()
+}
+
+app.post('/api/v1/admin/login', async (req, res) => {
+  const parsed = adminLoginSchema.safeParse(req.body)
+  if (!parsed.success) return cleanError(res, 400, 'Enter a valid email and password.', 'VALIDATION_FAILED')
+  if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD_HASH) {
+    return res.status(503).json({ error: { code: 'INTERNAL', message: 'Admin login is not configured.', requestId: res.getHeader('X-Request-Id') } })
+  }
+  if (parsed.data.email.trim().toLowerCase() !== process.env.ADMIN_EMAIL.trim().toLowerCase()) {
+    return cleanError(res, 401, 'Invalid email or password.', 'UNAUTHORIZED')
+  }
+  let valid = false
+  try {
+    valid = await argon2.verify(process.env.ADMIN_PASSWORD_HASH, parsed.data.password)
+  } catch {
+    valid = false
+  }
+  if (!valid) return cleanError(res, 401, 'Invalid email or password.', 'UNAUTHORIZED')
+  const token = crypto.randomBytes(32).toString('base64url')
+  db.prepare(`
+    INSERT INTO admin_sessions(id,token_hash,expires_at,ip_hash)
+    VALUES(?,?,?,?)
+  `).run(crypto.randomUUID(), pepperHash(token), new Date(Date.now() + 8 * 3600000).toISOString(), sha256(req.ip || 'unknown'))
+  audit(process.env.ADMIN_EMAIL, 'login', 'admin', null, {})
+  res.json({ token, expiresAt: new Date(Date.now() + 8 * 3600000).toISOString(), email: process.env.ADMIN_EMAIL })
+})
+
+app.post('/api/v1/admin/logout', adminAuth, (req, res) => {
+  const authorization = req.headers.authorization || ''
+  db.prepare('DELETE FROM admin_sessions WHERE token_hash=?').run(pepperHash(authorization.slice(7)))
+  audit(process.env.ADMIN_EMAIL || 'admin', 'logout', 'admin', null, {})
+  res.json({ ok: true })
+})
+
+app.get('/api/v1/admin/me', adminAuth, (_req, res) => {
+  res.json({ email: process.env.ADMIN_EMAIL || '' })
+})
+
+app.get('/api/v1/admin/stats', adminAuth, (_req, res) => {
+  const newInquiries = db.prepare("SELECT count(*) AS count FROM leads WHERE status='New'").get().count
+  const upcomingBookings = db.prepare("SELECT count(*) AS count FROM bookings WHERE status='confirmed' AND starts_at > CURRENT_TIMESTAMP").get().count
+  const failedEmails = db.prepare("SELECT count(*) AS count FROM email_outbox WHERE status='failed'").get().count
+  res.json({ newInquiries, upcomingBookings, failedEmails })
+})
+
+app.get('/api/v1/admin/contact-requests', adminAuth, (_req, res) => {
+  const rows = db.prepare('SELECT id,ref,name,email,phone,company,source,service,message,status,created_at,updated_at FROM leads ORDER BY created_at DESC LIMIT 500').all()
+  res.json(rows)
+})
+
+app.patch('/api/v1/admin/contact-requests/:id', adminAuth, (req, res) => {
+  const schema = z.object({ status: z.enum(['New', 'Contacted', 'Closed']) })
+  const parsed = schema.safeParse(req.body)
+  if (!parsed.success) return cleanError(res, 400, 'Invalid status.', 'VALIDATION_FAILED')
+  const result = db.prepare("UPDATE leads SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(parsed.data.status, req.params.id)
+  if (!result.changes) return cleanError(res, 404, 'Inquiry not found.', 'NOT_FOUND')
+  audit(process.env.ADMIN_EMAIL || 'admin', 'update', 'contact_request', req.params.id, parsed.data)
+  res.json({ ok: true })
+})
+
+app.get('/api/v1/admin/bookings', adminAuth, (_req, res) => {
+  const rows = db.prepare('SELECT id,ref,name,email,meeting_type_id,starts_at,ends_at,status,meeting_url,topic,created_at FROM bookings ORDER BY starts_at DESC LIMIT 500').all()
+  res.json(rows)
+})
+
+app.patch('/api/v1/admin/bookings/:id', adminAuth, (req, res) => {
+  const schema = z.object({ status: z.enum(['confirmed', 'cancelled', 'completed', 'no_show']) })
+  const parsed = schema.safeParse(req.body)
+  if (!parsed.success) return cleanError(res, 400, 'Invalid booking status.', 'VALIDATION_FAILED')
+  const result = db.prepare("UPDATE bookings SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(parsed.data.status, req.params.id)
+  if (!result.changes) return cleanError(res, 404, 'Booking not found.', 'NOT_FOUND')
+  audit(process.env.ADMIN_EMAIL || 'admin', 'update', 'booking', req.params.id, parsed.data)
+  res.json({ ok: true })
+})
+
+app.get('/api/v1/admin/email-outbox', adminAuth, (_req, res) => {
+  const rows = db.prepare('SELECT id,recipient,template,status,attempts,next_attempt_at,last_error,created_at,sent_at FROM email_outbox ORDER BY created_at DESC LIMIT 500').all()
+  res.json(rows)
 })
 
 app.use((error, req, res, _next) => {

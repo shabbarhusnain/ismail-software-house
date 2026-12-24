@@ -121,6 +121,24 @@
 - cancel: pass
 - slot relisted after cancellation: pass
 
+## 2026-12-24 — Phase 7
+
+### Done
+
+- Added Argon2 owner password verification.
+- Added 8-hour admin bearer sessions and logout deletion.
+- Added overview stats, contact requests, bookings and email outbox admin reads.
+- Added login/logout/audit/session server endpoints.
+- Added an owner admin login and overview UI with no public index.
+
+### Checks
+
+- login: 200
+- missing admin bearer: 401
+- authenticated stats: 200
+- logout: 200
+- lint/typecheck/test/build: pass
+
 ## 2026-12-24 — Phase 5
 
 ### Done

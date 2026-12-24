@@ -42,6 +42,7 @@ const ClientLoginPage = named(loadPages, 'ClientLoginPage')
 const PrivacyPage = named(loadPages, 'PrivacyPage')
 const TermsPage = named(loadPages, 'TermsPage')
 const NotFoundPage = named(loadPages, 'NotFoundPage')
+const AdminPage = lazy(() => import('./features/admin/AdminPage'))
 
 function HomePage() {
   const servicesQuery = useQuery({ queryKey: ['public-services'], queryFn: getPublishedServices })
@@ -265,6 +266,7 @@ export default function App() {
             <Route path="/login" element={<ClientLoginPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="/terms" element={<TermsPage />} />
+            <Route path="/admin/*" element={<AdminPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </Suspense>

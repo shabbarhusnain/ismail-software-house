@@ -1,4 +1,22 @@
 #root { min-height: 100vh; }
+.admin-page { min-height: 100vh; padding: 48px max(16px, calc((100vw - 1180px)/2)); background: var(--navy); color: var(--text); }
+.admin-login { width: min(100%, 420px); margin: 15vh auto; display: grid; gap: 16px; padding: 32px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
+.admin-login h1 { margin: 4px 0; }
+.admin-login label { display: grid; gap: 7px; font-size: 12px; font-weight: 700; }
+.admin-login input { min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--navy-2); color: var(--text); }
+.admin-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+.admin-header h1 { margin: 8px 0 0; }
+.admin-stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+.admin-stats article { display: grid; gap: 8px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.admin-stats span { color: var(--muted); font-size: 12px; }
+.admin-stats strong { font-size: 28px; }
+.admin-tabs { display: flex; gap: 8px; margin: 24px 0 12px; }
+.admin-tabs button { min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 0 14px; background: var(--panel); color: var(--muted); cursor: pointer; }
+.admin-tabs button.active { border-color: #38bdf8; color: var(--text); }
+.admin-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.admin-table th, .admin-table td { border-bottom: 1px solid var(--line); padding: 12px; text-align: left; white-space: nowrap; }
+@media (max-width: 560px) { .admin-stats { grid-template-columns: 1fr; } .admin-header { align-items: flex-start; } }
 .skip-link { position: fixed; z-index: 100; left: 12px; top: -60px; padding: 10px 14px; border-radius: 8px; background: #fff; color: #0b1f3a; font-weight: 800; }
 .skip-link:focus { top: 12px; }
 
