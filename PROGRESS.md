@@ -25,6 +25,24 @@
 ### Phase 0 checks
 
 - lint: pass
+
+## 2026-12-24 — Phase 8
+
+### Done
+
+- Added Helmet CSP/security headers.
+- Added Cloudflare `_headers` and `_redirects`.
+- Added strict Zod unknown-field rejection to contact, slot, booking and login schemas.
+- Added admin login rate limiting.
+- Updated security checklist and evidence pointers.
+
+### Checks
+
+- lint: pass
+- typecheck: pass
+- test: pass
+- build: pass
+- live PostgreSQL smoke: not run because no valid local PostgreSQL credentials are provisioned
 - typecheck: pass
 - test: pass (3 tests)
 - build: pass
