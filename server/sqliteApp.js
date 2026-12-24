@@ -8,10 +8,14 @@ import rateLimit from 'express-rate-limit'
 import nodemailer from 'nodemailer'
 import { z } from 'zod'
 import { DatabaseSync } from 'node:sqlite'
+import { loadServerConfig, ensureDataDirectory } from './config.js'
 
-const dataDir = path.resolve('data')
+const config = loadServerConfig()
+ensureDataDirectory(config.sqlitePath)
+
+const dataDir = path.dirname(config.sqlitePath)
 fs.mkdirSync(dataDir, { recursive: true })
-const dbPath = process.env.SQLITE_DATABASE || path.join(dataDir, 'ismail.sqlite')
+const dbPath = process.env.SQLITE_DATABASE || config.sqlitePath
 const db = new DatabaseSync(dbPath)
 db.exec('PRAGMA foreign_keys = ON')
 db.exec('PRAGMA journal_mode = WAL')
@@ -152,8 +156,26 @@ const app = express()
 app.disable('x-powered-by')
 app.use(helmet({ contentSecurityPolicy: false }))
 app.use(express.json({ limit: '64kb' }))
-app.use(cors({ origin: ['http://localhost:5173', 'http://localhost:5174'], methods: ['GET', 'POST'] }))
+const allowedOrigins = config.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true)
+    return callback(new Error('Origin not allowed'))
+  },
+  methods: ['GET', 'POST'],
+}))
 app.set('trust proxy', 1)
+
+app.use((req, res, next) => {
+  const requestId = req.headers['x-request-id']
+    && String(req.headers['x-request-id']).length <= 128
+    ? String(req.headers['x-request-id'])
+    : crypto.randomUUID()
+  req.requestId = requestId
+  res.setHeader('X-Request-Id', requestId)
+  res.setHeader('Cache-Control', req.method === 'GET' ? 'no-store' : 'no-store')
+  next()
+})
 
 app.use('/api', rateLimit({
   windowMs: 60 * 1000,
@@ -163,11 +185,36 @@ app.use('/api', rateLimit({
   message: { error: 'Too many requests. Please wait and try again.' },
 }))
 
-const cleanError = (res, status, message) => res.status(status).json({ error: message })
+const cleanError = (res, status, message, code = 'INTERNAL', fields) => res.status(status).json({
+  error: {
+    code,
+    message,
+    ...(fields ? { fields } : {}),
+    requestId: res.getHeader('X-Request-Id') || 'unknown',
+  },
+})
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, database: 'sqlite', siteUrl }))
+app.get('/api/health', (_req, res) => res.json({ status: 'ok', ok: true }))
+app.get('/api/v1/health', (_req, res) => res.json({ status: 'ok', ok: true }))
 
-app.get('/api/public/services', (_req, res) => {
+app.get('/api/ready', (_req, res) => {
+  try {
+    db.prepare('SELECT 1').get()
+    return res.json({ status: 'ready', ok: true, database: 'sqlite' })
+  } catch {
+    return res.status(503).json({ status: 'not_ready', ok: false })
+  }
+})
+app.get('/api/v1/ready', (_req, res) => {
+  try {
+    db.prepare('SELECT 1').get()
+    return res.json({ status: 'ready', ok: true, database: 'sqlite' })
+  } catch {
+    return res.status(503).json({ status: 'not_ready', ok: false })
+  }
+})
+
+app.get('/api/v1/services', (_req, res) => {
   const rows = db.prepare('SELECT * FROM services WHERE published=1 ORDER BY sort_order').all()
   res.json(rows.map((row) => ({
     $id: row.id, slug: row.slug, name: row.name, summary: row.summary, body: row.body,
@@ -176,14 +223,14 @@ app.get('/api/public/services', (_req, res) => {
   })))
 })
 
-app.get('/api/public/faqs', (req, res) => {
+app.get('/api/v1/faqs', (req, res) => {
   const scope = z.enum(['home']).safeParse(req.query.scope || 'home')
   if (!scope.success) return cleanError(res, 400, 'Invalid FAQ scope.')
   const rows = db.prepare('SELECT * FROM faqs WHERE scope=? ORDER BY sort_order').all(scope.data)
   res.json(rows.map((row) => ({ $id: row.id, question: row.question, answer: row.answer, scope: row.scope, order: row.sort_order })))
 })
 
-app.get('/api/public/plans', (_req, res) => {
+app.get('/api/v1/plans', (_req, res) => {
   const rows = db.prepare('SELECT * FROM plans ORDER BY sort_order').all()
   res.json(rows.map((row) => ({
     $id: row.id, name: row.name, description: row.description,
@@ -192,7 +239,7 @@ app.get('/api/public/plans', (_req, res) => {
   })))
 })
 
-app.get('/api/public/case-studies', (_req, res) => {
+app.get('/api/v1/case-studies', (_req, res) => {
   const rows = db.prepare('SELECT * FROM case_studies WHERE published=1 ORDER BY created_at DESC').all()
   res.json(rows.map((row) => ({
     $id: row.id, slug: row.slug, title: row.title, clientName: row.client_name,
@@ -201,7 +248,7 @@ app.get('/api/public/case-studies', (_req, res) => {
   })))
 })
 
-app.get('/api/public/testimonials', (_req, res) => {
+app.get('/api/v1/testimonials', (_req, res) => {
   const rows = db.prepare('SELECT * FROM testimonials WHERE published=1 AND verified=1').all()
   res.json(rows.map((row) => ({
     $id: row.id, authorName: row.author_name, role: row.role, company: row.company,
@@ -209,7 +256,7 @@ app.get('/api/public/testimonials', (_req, res) => {
   })))
 })
 
-app.get('/api/public/posts', (_req, res) => {
+app.get('/api/v1/posts', (_req, res) => {
   const rows = db.prepare('SELECT * FROM posts WHERE published_at IS NOT NULL ORDER BY published_at DESC').all()
   res.json(rows.map((row) => ({ $id: row.id, slug: row.slug, title: row.title, excerpt: row.excerpt, body: row.body, tags: jsonArray(row.tags), publishedAt: row.published_at })))
 })
@@ -238,7 +285,7 @@ function createMailer() {
   return nodemailer.createTransport({ host: process.env.SMTP_HOST, port, secure: port === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } })
 }
 
-app.post('/api/public/contact', async (req, res) => {
+app.post('/api/v1/contact', async (req, res) => {
   const parsed = contactSchema.safeParse(req.body)
   if (!parsed.success) return cleanError(res, 400, 'Please check the required fields and try again.')
   if (parsed.data.website) return res.status(202).json({ accepted: true })
@@ -269,7 +316,7 @@ app.post('/api/public/contact', async (req, res) => {
   res.status(201).json({ ref, trackingToken: token, trackingUrl, emailSent })
 })
 
-app.get('/api/public/contact/tracking/:token', (req, res) => {
+app.get('/api/v1/contact/tracking/:token', (req, res) => {
   const token = z.string().min(40).max(128).safeParse(req.params.token)
   if (!token.success) return cleanError(res, 404, 'This tracking link is invalid or expired.')
   const lead = db.prepare("SELECT * FROM leads WHERE tracking_token_hash=? AND tracking_expires_at > datetime('now')").get(sha256(token.data))
@@ -277,7 +324,7 @@ app.get('/api/public/contact/tracking/:token', (req, res) => {
   res.json({ ref: lead.ref, status: lead.status, service: lead.service || '', submittedAt: lead.created_at, updatedAt: lead.updated_at })
 })
 
-app.get('/api/public/booking/options', (_req, res) => {
+app.get('/api/v1/booking/options', (_req, res) => {
   const rows = db.prepare('SELECT * FROM meeting_types WHERE active=1 ORDER BY name').all()
   res.json({ timezone, meetingTypes: rows.map((row) => ({ id: row.id, name: row.name, durationMin: row.duration_min, description: row.description })) })
 })
@@ -310,7 +357,7 @@ function isValidTimeZone(timeZone) {
   try { new Intl.DateTimeFormat('en-US', { timeZone }).format(); return true } catch { return false }
 }
 
-app.post('/api/public/booking/slots', (req, res) => {
+app.post('/api/v1/booking/slots', (req, res) => {
   const parsed = slotsSchema.safeParse(req.body)
   if (!parsed.success) return cleanError(res, 400, 'Choose a valid date, meeting type, and timezone.')
   if (parsed.data.timezone !== timezone) return cleanError(res, 400, 'The selected timezone is not available for bookings.')
@@ -369,7 +416,7 @@ function buildIcs(booking, meetingName, cancelled = false) {
     `LOCATION:${escapeIcs(booking.meeting_url)}`,`URL:${escapeIcs(booking.meeting_url)}`,'END:VEVENT','END:VCALENDAR',''].join('\r\n')
 }
 
-app.post('/api/public/booking', async (req, res) => {
+app.post('/api/v1/booking', async (req, res) => {
   const parsed = bookingSchema.safeParse(req.body)
   if (!parsed.success) return cleanError(res, 400, 'Please check the booking details and try again.')
   if (parsed.data.website) return res.status(202).json({ accepted: true })
@@ -428,7 +475,7 @@ app.post('/api/public/booking', async (req, res) => {
 })
 
 const manageSchema = z.object({ token: z.string().min(40).max(128) })
-app.get('/api/public/booking/manage/:token', (req, res) => {
+app.get('/api/v1/booking/manage/:token', (req, res) => {
   const parsed = manageSchema.safeParse({ token: req.params.token })
   if (!parsed.success) return cleanError(res, 404, 'This booking link is invalid.')
   const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?").get(sha256(parsed.data.token), new Date().toISOString())
@@ -436,7 +483,7 @@ app.get('/api/public/booking/manage/:token', (req, res) => {
   res.json({ ref: booking.ref, status: booking.status, meetingType: booking.meeting_name, startsAt: booking.starts_at, endsAt: booking.ends_at, timezone: booking.timezone, name: booking.name, email: booking.email, topic: booking.topic, meetingUrl: booking.meeting_url, manageToken: parsed.data.token, ics: buildIcs(booking, booking.meeting_name, booking.status === 'cancelled') })
 })
 
-app.post('/api/public/booking/cancel', async (req, res) => {
+app.post('/api/v1/booking/cancel', async (req, res) => {
   const parsed = manageSchema.safeParse(req.body)
   if (!parsed.success) return cleanError(res, 404, 'This booking link is invalid.')
   const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?").get(sha256(parsed.data.token), new Date().toISOString())
@@ -457,7 +504,14 @@ app.post('/api/public/booking/cancel', async (req, res) => {
   res.json({ ref: booking.ref, status: 'cancelled', notificationSent: emailSent })
 })
 
-app.use((req, res) => cleanError(res, 404, 'API route not found.'))
+app.use((error, req, res, _next) => {
+  if (error?.message === 'Origin not allowed') {
+    return cleanError(res, 403, 'Origin not allowed.', 'FORBIDDEN')
+  }
+  return cleanError(res, 500, 'The server could not complete your request.', 'INTERNAL')
+})
+
+app.use((req, res) => cleanError(res, 404, 'API route not found.', 'NOT_FOUND'))
 
 const port = Number(process.env.PORT || 3001)
 app.listen(port, () => console.log(`SQLite API listening on port ${port}`))

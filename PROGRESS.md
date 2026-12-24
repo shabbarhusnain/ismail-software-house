@@ -20,7 +20,7 @@
 
 ### Next
 
-- Phase 1: create one database adapter, config validation, `/api/v1`, shared errors, `/health`, `/ready`, security headers and request IDs.
+- Phase 2: public content endpoint coverage and cache/ETag behavior.
 
 ### Phase 0 checks
 
@@ -28,3 +28,21 @@
 - typecheck: pass
 - test: pass (3 tests)
 - build: pass
+
+## 2026-12-24 — Phase 1
+
+### Done
+
+- Added validated server startup configuration.
+- Added request ID headers and safe structured error responses.
+- Added `/api/v1/health` and `/api/v1/ready`.
+- Added direct `/api/v1` public, contact and booking routes.
+- Kept the SQLite implementation isolated to development.
+
+### Checks
+
+- lint: pass with one existing React Hook Form warning
+- typecheck: pass
+- test: pass (5 tests)
+- build: pass
+- live smoke: health, ready and versioned services pass

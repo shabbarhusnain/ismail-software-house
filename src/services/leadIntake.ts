@@ -13,7 +13,7 @@ import type {
 
 const config = getPublicConfig()
 async function execute<T>(path: string, payload?: Record<string, unknown>, method: 'GET'|'POST'='POST'): Promise<T> {
-  const response = await fetch(`${config.apiUrl}${path}`, {
+  const response = await fetch(`${config.apiUrl}${path.replace('/api/public/', '/api/v1/')}`, {
     method,
     headers: payload ? { 'content-type': 'application/json', accept: 'application/json' } : { accept: 'application/json' },
     body: payload ? JSON.stringify(payload) : undefined,

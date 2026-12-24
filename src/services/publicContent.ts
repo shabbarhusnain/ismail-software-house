@@ -5,7 +5,7 @@ export type PublicDocument = Record<string, unknown> & { $id: string }
 
 async function list(collectionId: string): Promise<PublicDocument[]> {
   const collection = collectionId === 'case_studies' ? 'case-studies' : collectionId
-  const response = await fetch(`${config.apiUrl}/api/public/${collection}`, { headers: { accept: 'application/json' } })
+  const response = await fetch(`${config.apiUrl}/api/v1/${collection}`, { headers: { accept: 'application/json' } })
   if (!response.ok) throw new Error('Public content could not be loaded')
   return response.json()
 }
@@ -31,7 +31,7 @@ export function getPlans() {
 }
 
 export function getFaqs(scope = 'home') {
-  const url = new URL(`${config.apiUrl}/api/public/faqs`)
+  const url = new URL(`${config.apiUrl}/api/v1/faqs`)
   url.searchParams.set('scope', scope)
   return fetch(url).then(async (response): Promise<PublicDocument[]> => {
     if (!response.ok) throw new Error('FAQs could not be loaded')
