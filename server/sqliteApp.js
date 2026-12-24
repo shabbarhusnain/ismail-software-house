@@ -214,51 +214,95 @@ app.get('/api/v1/ready', (_req, res) => {
   }
 })
 
-app.get('/api/v1/services', (_req, res) => {
+function sendCachedJson(req, res, body) {
+  const serialized = JSON.stringify(body)
+  const etag = `"${crypto.createHash('sha256').update(serialized).digest('base64url')}"`
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300')
+  res.setHeader('ETag', etag)
+  if (req.headers['if-none-match'] === etag) return res.status(304).end()
+  return res.json(body)
+}
+
+app.get('/api/v1/services', (req, res) => {
   const rows = db.prepare('SELECT * FROM services WHERE published=1 ORDER BY sort_order').all()
-  res.json(rows.map((row) => ({
+  return sendCachedJson(req, res, rows.map((row) => ({
     $id: row.id, slug: row.slug, name: row.name, summary: row.summary, body: row.body,
     icon: row.icon, deliverables: jsonArray(row.deliverables), techTags: jsonArray(row.tech_tags),
     timelineRange: row.timeline_range, faq: row.faq, order: row.sort_order, published: Boolean(row.published),
   })))
 })
 
+app.get('/api/v1/services/:slug', (req, res) => {
+  const slug = z.string().min(1).max(128).safeParse(req.params.slug)
+  if (!slug.success) return cleanError(res, 400, 'Invalid service slug.', 'VALIDATION_FAILED')
+  const row = db.prepare('SELECT * FROM services WHERE slug=? AND published=1').get(slug.data)
+  if (!row) return cleanError(res, 404, 'Service not found.', 'NOT_FOUND')
+  return sendCachedJson(req, res, {
+    $id: row.id, slug: row.slug, name: row.name, summary: row.summary, body: row.body,
+    icon: row.icon, deliverables: jsonArray(row.deliverables), techTags: jsonArray(row.tech_tags),
+    timelineRange: row.timeline_range, faq: row.faq, order: row.sort_order, published: Boolean(row.published),
+  })
+})
+
 app.get('/api/v1/faqs', (req, res) => {
   const scope = z.enum(['home']).safeParse(req.query.scope || 'home')
   if (!scope.success) return cleanError(res, 400, 'Invalid FAQ scope.')
   const rows = db.prepare('SELECT * FROM faqs WHERE scope=? ORDER BY sort_order').all(scope.data)
-  res.json(rows.map((row) => ({ $id: row.id, question: row.question, answer: row.answer, scope: row.scope, order: row.sort_order })))
+  return sendCachedJson(req, res, rows.map((row) => ({ $id: row.id, question: row.question, answer: row.answer, scope: row.scope, order: row.sort_order })))
 })
 
-app.get('/api/v1/plans', (_req, res) => {
+app.get('/api/v1/plans', (req, res) => {
   const rows = db.prepare('SELECT * FROM plans ORDER BY sort_order').all()
-  res.json(rows.map((row) => ({
+  return sendCachedJson(req, res, rows.map((row) => ({
     $id: row.id, name: row.name, description: row.description,
     priceFromPKR: row.price_from_pkr, priceFromUSD: row.price_from_usd,
     features: jsonArray(row.features), order: row.sort_order,
   })))
 })
 
-app.get('/api/v1/case-studies', (_req, res) => {
+app.get('/api/v1/case-studies', (req, res) => {
   const rows = db.prepare('SELECT * FROM case_studies WHERE published=1 ORDER BY created_at DESC').all()
-  res.json(rows.map((row) => ({
+  return sendCachedJson(req, res, rows.map((row) => ({
     $id: row.id, slug: row.slug, title: row.title, clientName: row.client_name,
     summary: row.summary, challenge: row.challenge, solution: row.solution,
     results: jsonArray(row.results), stack: jsonArray(row.stack), duration: row.duration,
   })))
 })
 
-app.get('/api/v1/testimonials', (_req, res) => {
+app.get('/api/v1/case-studies/:slug', (req, res) => {
+  const slug = z.string().min(1).max(128).safeParse(req.params.slug)
+  if (!slug.success) return cleanError(res, 400, 'Invalid case study slug.', 'VALIDATION_FAILED')
+  const row = db.prepare('SELECT * FROM case_studies WHERE slug=? AND published=1').get(slug.data)
+  if (!row) return cleanError(res, 404, 'Case study not found.', 'NOT_FOUND')
+  return sendCachedJson(req, res, {
+    $id: row.id, slug: row.slug, title: row.title, clientName: row.client_name,
+    summary: row.summary, challenge: row.challenge, solution: row.solution,
+    results: jsonArray(row.results), stack: jsonArray(row.stack), duration: row.duration,
+  })
+})
+
+app.get('/api/v1/testimonials', (req, res) => {
   const rows = db.prepare('SELECT * FROM testimonials WHERE published=1 AND verified=1').all()
-  res.json(rows.map((row) => ({
+  return sendCachedJson(req, res, rows.map((row) => ({
     $id: row.id, authorName: row.author_name, role: row.role, company: row.company,
     quote: row.quote, verified: true, published: true,
   })))
 })
 
-app.get('/api/v1/posts', (_req, res) => {
+app.get('/api/v1/posts', (req, res) => {
   const rows = db.prepare('SELECT * FROM posts WHERE published_at IS NOT NULL ORDER BY published_at DESC').all()
-  res.json(rows.map((row) => ({ $id: row.id, slug: row.slug, title: row.title, excerpt: row.excerpt, body: row.body, tags: jsonArray(row.tags), publishedAt: row.published_at })))
+  return sendCachedJson(req, res, rows.map((row) => ({ $id: row.id, slug: row.slug, title: row.title, excerpt: row.excerpt, body: row.body, tags: jsonArray(row.tags), publishedAt: row.published_at })))
+})
+
+app.get('/api/v1/posts/:slug', (req, res) => {
+  const slug = z.string().min(1).max(128).safeParse(req.params.slug)
+  if (!slug.success) return cleanError(res, 400, 'Invalid post slug.', 'VALIDATION_FAILED')
+  const row = db.prepare("SELECT * FROM posts WHERE slug=? AND published_at IS NOT NULL").get(slug.data)
+  if (!row) return cleanError(res, 404, 'Post not found.', 'NOT_FOUND')
+  return sendCachedJson(req, res, {
+    $id: row.id, slug: row.slug, title: row.title, excerpt: row.excerpt, body: row.body,
+    tags: jsonArray(row.tags), publishedAt: row.published_at,
+  })
 })
 
 const contactSchema = z.object({

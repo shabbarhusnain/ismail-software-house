@@ -40,11 +40,15 @@ export function getFaqs(scope = 'home') {
 }
 
 export async function getCaseStudyBySlug(slug: string) {
-  const docs = await list('case_studies')
-  return docs.find((item) => item.slug === slug) ?? null
+  const response = await fetch(`${config.apiUrl}/api/v1/case-studies/${encodeURIComponent(slug)}`)
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error('Case study could not be loaded')
+  return response.json()
 }
 
 export async function getPostBySlug(slug: string) {
-  const docs = await list('posts')
-  return docs.find((item) => item.slug === slug) ?? null
+  const response = await fetch(`${config.apiUrl}/api/v1/posts/${encodeURIComponent(slug)}`)
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error('Post could not be loaded')
+  return response.json()
 }

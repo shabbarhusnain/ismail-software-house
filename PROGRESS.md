@@ -46,3 +46,22 @@
 - test: pass (5 tests)
 - build: pass
 - live smoke: health, ready and versioned services pass
+
+## 2026-12-24 — Phase 2
+
+### Done
+
+- Added `/api/v1/services/:slug`.
+- Added `/api/v1/case-studies/:slug`.
+- Added `/api/v1/posts/:slug`.
+- Added cache headers and ETags for public content.
+- Testimonials return only published, verified records.
+- Case studies and posts default to honest empty states when no real records exist.
+
+### Checks
+
+- lint: pass with one existing React Hook Form warning
+- typecheck: pass
+- test: pass
+- build: pass
+- live smoke: list/detail routes pass; conditional ETag request returns 304
