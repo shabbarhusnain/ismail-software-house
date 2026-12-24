@@ -53,15 +53,15 @@ export async function submitContact(input: ContactSubmission): Promise<ContactRe
   return receipt.data
 }
 
-export async function getContactTracking(token: string): Promise<ContactTracking> {
-  if (token.length < 40 || token.length > 128) throw new Error('This tracking link is invalid or expired.')
-  return z.object({
+export async function getContactTracking(reference: string, token: string): Promise<ContactTracking> {
+  if (token.length < 40 || token.length > 128 || reference.length < 1) throw new Error('This tracking link is invalid or expired.')
+  const result = z.object({
     ref: z.string().min(1),
     status: z.string().min(1),
-    service: z.string(),
     submittedAt: z.iso.datetime({ offset: true }),
     updatedAt: z.iso.datetime({ offset: true }),
-  }).parse(await execute<unknown>(`/api/public/contact/tracking/${encodeURIComponent(token)}`, undefined, 'GET'))
+  }).parse(await execute<unknown>(`/api/public/contact/track?reference=${encodeURIComponent(reference)}&token=${encodeURIComponent(token)}`, undefined, 'GET'))
+  return { ...result, service: '' }
 }
 
 export async function getMeetingTypes(): Promise<{ timezone: string; meetingTypes: MeetingType[] }> {

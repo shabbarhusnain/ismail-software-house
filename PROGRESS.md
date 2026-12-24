@@ -65,3 +65,20 @@
 - test: pass
 - build: pass
 - live smoke: list/detail routes pass; conditional ETag request returns 304
+
+## 2026-12-24 — Phase 3
+
+### Done
+
+- Contact submissions now create a persistent inquiry and email outbox items.
+- Added console and Brevo email provider behavior with retry metadata.
+- Honeypot submissions return silent success and do not persist leads.
+- Tracking requires reference and token and returns only status/dates.
+- Public references use readable Crockford-like IDs.
+
+### Checks
+
+- valid contact: HTTP 201
+- honeypot: HTTP 202 and lead count unchanged
+- tracking: HTTP 200 and reference matched
+- outbox: accepted pending rows processed by the worker

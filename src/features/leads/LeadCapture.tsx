@@ -336,10 +336,11 @@ export function ContactForm() {
 export function ContactTrackingPage() {
   const [params] = useSearchParams()
   const token = params.get('token') || ''
+  const reference = params.get('reference') || ''
   const tracking = useQuery({
-    queryKey: ['contact-tracking', token],
-    queryFn: () => getContactTracking(token),
-    enabled: token.length >= 40,
+    queryKey: ['contact-tracking', reference, token],
+    queryFn: () => getContactTracking(reference, token),
+    enabled: reference.length > 0 && token.length >= 40,
     retry: false,
   })
 

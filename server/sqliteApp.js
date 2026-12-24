@@ -76,6 +76,18 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE IF NOT EXISTS email_outbox (
+    id TEXT PRIMARY KEY,
+    recipient TEXT NOT NULL,
+    template TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_error TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TEXT
+  );
   CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY, ref TEXT UNIQUE NOT NULL, lead_id TEXT,
     meeting_type_id TEXT NOT NULL, starts_at TEXT NOT NULL, ends_at TEXT NOT NULL,
@@ -92,7 +104,17 @@ db.exec(`
 `)
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex')
-const randomRef = (prefix) => `ISH-${prefix}-${new Date().getUTCFullYear()}-${crypto.randomInt(0, 10000).toString().padStart(4, '0')}`
+const crockfordAlphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const randomRef = (_prefix) => {
+  const random = crypto.randomBytes(5).toString('hex')
+  let value = BigInt(`0x${random}`)
+  let suffix = ''
+  for (let index = 0; index < 6; index += 1) {
+    suffix = crockfordAlphabet[value % 32n] + suffix
+    value = value / 32n
+  }
+  return `ISH-${suffix}`
+}
 const uniqueRef = (table, prefix) => {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const ref = randomRef(prefix)
@@ -329,10 +351,63 @@ function createMailer() {
   return nodemailer.createTransport({ host: process.env.SMTP_HOST, port, secure: port === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } })
 }
 
+function enqueueEmail(recipient, template, payload) {
+  db.prepare(`
+    INSERT INTO email_outbox(id,recipient,template,payload,status,attempts,next_attempt_at)
+    VALUES(?,?,?,?, 'pending',0,CURRENT_TIMESTAMP)
+  `).run(crypto.randomUUID(), recipient, template, JSON.stringify(payload))
+}
+
+async function sendBrevoEmail(row, payload) {
+  if (!process.env.BREVO_API_KEY || !process.env.EMAIL_FROM_ADDRESS) {
+    throw new Error('Brevo email is not configured')
+  }
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'accept': 'application/json',
+      'api-key': process.env.BREVO_API_KEY,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      sender: { name: process.env.EMAIL_FROM_NAME || 'Ismail Software House', email: process.env.EMAIL_FROM_ADDRESS },
+      to: [{ email: row.recipient }],
+      subject: payload.subject,
+      textContent: payload.text,
+    }),
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!response.ok) throw new Error(`Brevo returned HTTP ${response.status}`)
+}
+
+async function processEmailOutbox() {
+  const rows = db.prepare("SELECT * FROM email_outbox WHERE status='pending' AND next_attempt_at <= CURRENT_TIMESTAMP LIMIT 20").all()
+  for (const row of rows) {
+    const payload = JSON.parse(row.payload)
+    try {
+      if (process.env.EMAIL_PROVIDER === 'brevo') {
+        await sendBrevoEmail(row, payload)
+      } else {
+        console.log(`Email outbox: ${row.template} -> ${row.recipient}`)
+      }
+      db.prepare("UPDATE email_outbox SET status='sent',attempts=attempts+1,sent_at=CURRENT_TIMESTAMP,last_error=NULL WHERE id=?").run(row.id)
+    } catch {
+      const attempts = row.attempts + 1
+      const backoffMinutes = [1, 5, 30, 120][Math.min(attempts - 1, 3)]
+      db.prepare("UPDATE email_outbox SET status=?,attempts=?,next_attempt_at=datetime('now',?),last_error=? WHERE id=?")
+        .run(attempts >= 5 ? 'failed' : 'pending', attempts, `+${backoffMinutes} minutes`, 'Email provider unavailable', row.id)
+    }
+  }
+}
+
+setInterval(processEmailOutbox, 15000).unref()
+
 app.post('/api/v1/contact', async (req, res) => {
+  if (typeof req.body?.website === 'string' && req.body.website.length > 0) {
+    return res.status(202).json({ accepted: true })
+  }
   const parsed = contactSchema.safeParse(req.body)
   if (!parsed.success) return cleanError(res, 400, 'Please check the required fields and try again.')
-  if (parsed.data.website) return res.status(202).json({ accepted: true })
   const email = parsed.data.email.trim().toLowerCase()
   const rate = withinRateLimit(req, email)
   if (!rate.allowed) return cleanError(res, 429, 'Too many requests. Please wait before trying again.')
@@ -343,21 +418,19 @@ app.post('/api/v1/contact', async (req, res) => {
     INSERT INTO leads(id,ref,name,email,phone,company,source,service,message,status,tracking_token_hash,tracking_expires_at,request_hash)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(crypto.randomUUID(), ref, parsed.data.name, email, parsed.data.phone, parsed.data.company, 'contact', '', parsed.data.message, 'New', sha256(token), trackingExpires, rate.hash)
-  const trackingUrl = `${siteUrl}/request-tracking?token=${encodeURIComponent(token)}`
-  let emailSent = false
-  const mailer = createMailer()
-  if (mailer && process.env.ADMIN_NOTIFY_EMAIL) {
-    try {
-      await Promise.all([
-        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: email, subject: `We received your message (${ref})`, text: `Hello ${parsed.data.name},\n\nReference: ${ref}\nTrack: ${trackingUrl}` }),
-        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: process.env.ADMIN_NOTIFY_EMAIL, subject: `New general contact · ${ref}`, text: `Reference: ${ref}\nName: ${parsed.data.name}\nEmail: ${email}\nMessage: ${parsed.data.message}` }),
-      ])
-      emailSent = true
-    } catch {
-      emailSent = false
-    }
+  const trackingUrl = `${siteUrl}/request-tracking?reference=${encodeURIComponent(ref)}&token=${encodeURIComponent(token)}`
+  enqueueEmail(email, 'contact_receipt', {
+    subject: `We received your message (${ref})`,
+    text: `Hello ${parsed.data.name},\n\nReference: ${ref}\nTrack: ${trackingUrl}`,
+  })
+  if (process.env.ADMIN_NOTIFY_EMAIL) {
+    enqueueEmail(process.env.ADMIN_NOTIFY_EMAIL, 'owner_contact_alert', {
+      subject: `New general contact · ${ref}`,
+      text: `Reference: ${ref}\nName: ${parsed.data.name}\nEmail: ${email}\nMessage: ${parsed.data.message}`,
+    })
   }
-  res.status(201).json({ ref, trackingToken: token, trackingUrl, emailSent })
+  processEmailOutbox()
+  res.status(201).json({ ref, trackingToken: token, trackingUrl, emailSent: false })
 })
 
 app.get('/api/v1/contact/tracking/:token', (req, res) => {
@@ -366,6 +439,16 @@ app.get('/api/v1/contact/tracking/:token', (req, res) => {
   const lead = db.prepare("SELECT * FROM leads WHERE tracking_token_hash=? AND tracking_expires_at > datetime('now')").get(sha256(token.data))
   if (!lead) return cleanError(res, 404, 'This tracking link is invalid or expired.')
   res.json({ ref: lead.ref, status: lead.status, service: lead.service || '', submittedAt: lead.created_at, updatedAt: lead.updated_at })
+})
+
+app.get('/api/v1/contact/track', (req, res) => {
+  const reference = z.string().min(1).max(20).safeParse(req.query.reference)
+  const token = z.string().min(40).max(128).safeParse(req.query.token)
+  if (!reference.success || !token.success) return cleanError(res, 404, 'This tracking link is invalid or expired.', 'TOKEN_INVALID')
+  const lead = db.prepare("SELECT * FROM leads WHERE ref=? AND tracking_token_hash=? AND tracking_expires_at > datetime('now')")
+    .get(reference.data, sha256(token.data))
+  if (!lead) return cleanError(res, 404, 'This tracking link is invalid or expired.', 'TOKEN_INVALID')
+  res.json({ ref: lead.ref, status: lead.status, submittedAt: lead.created_at, updatedAt: lead.updated_at })
 })
 
 app.get('/api/v1/booking/options', (_req, res) => {
