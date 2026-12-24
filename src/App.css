@@ -32,6 +32,10 @@ em { font-style: normal; color: #57b4ed; }
 .trust-row span { display: flex; align-items: center; gap: 7px; }
 .trust-row svg { color: #5ea7d8; }
 .hero-product { position: relative; z-index: 2; width: 660px; margin-left: -18px; }
+.value-panel { width: min(100%, 470px); min-height: 260px; margin-left: auto; padding: 38px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: 0 24px 70px rgba(0,0,0,.18); }
+.value-panel h3 { margin: 12px 0 18px; color: var(--text); font-family: 'Plus Jakarta Sans'; font-size: 28px; }
+.value-panel ul { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; }
+.value-panel li { display: flex; align-items: center; gap: 8px; }
 .hero-glow { position: absolute; border-radius: 50%; filter: blur(70px); pointer-events: none; }
 .hero-glow-one { width: 330px; height: 330px; right: 20%; top: 20%; background: rgba(59,130,246,.08); }
 .hero-glow-two { width: 250px; height: 250px; right: -5%; bottom: -10%; background: rgba(99,102,241,.10); }

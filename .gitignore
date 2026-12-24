@@ -12,9 +12,9 @@ dist
 dist-ssr
 *.local
 .env
+.env.backend
 .env.local
 .env.*.local
-appwrite/.env
 
 # Editor directories and files
 .vscode/*
@@ -26,3 +26,4 @@ appwrite/.env
 *.njsproj
 *.sln
 *.sw?
+data/

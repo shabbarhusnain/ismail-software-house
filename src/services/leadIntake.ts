@@ -1,4 +1,3 @@
-import { Client, ExecutionMethod, Functions } from 'appwrite'
 import { z } from 'zod'
 import { getPublicConfig } from '../config/env'
 import { bookingSchema, contactSchema } from '../features/leads/leadSchema'
@@ -13,36 +12,15 @@ import type {
 } from '../features/leads/leadSchema'
 
 const config = getPublicConfig()
-const client = new Client()
-  .setEndpoint(config.appwriteEndpoint)
-  .setProject(config.appwriteProjectId)
-const functions = new Functions(client)
-
-function parseExecutionBody<T>(body: string): T {
-  try {
-    return JSON.parse(body) as T
-  } catch {
-    throw new Error('The server returned an invalid response. Please try again later.')
-  }
-}
-
-async function execute<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
-  if (!config.publicFunctionId) throw new Error('The public gateway is not configured yet. Please contact the team directly.')
-
-  const execution = await functions.createExecution({
-    functionId: config.publicFunctionId,
-    body: JSON.stringify({ ...payload, action }),
-    async: false,
-    xpath: '/',
-    method: ExecutionMethod.POST,
-    headers: { 'content-type': 'application/json' },
+async function execute<T>(path: string, payload?: Record<string, unknown>, method: 'GET'|'POST'='POST'): Promise<T> {
+  const response = await fetch(`${config.apiUrl}${path}`, {
+    method,
+    headers: payload ? { 'content-type': 'application/json', accept: 'application/json' } : { accept: 'application/json' },
+    body: payload ? JSON.stringify(payload) : undefined,
   })
-
-  const result = parseExecutionBody<{ error?: string } & T>(execution.responseBody)
-  if (execution.responseStatusCode < 200 || execution.responseStatusCode >= 300) {
-    throw new Error(result.error || 'We could not complete your request. Please try again.')
-  }
-  return result
+  const body = await response.json().catch(() => ({ error: 'The server returned an invalid response.' }))
+  if (!response.ok) throw new Error(body.error || 'We could not complete your request.')
+  return body as T
 }
 
 const contactReceiptSchema = z.object({
@@ -69,7 +47,7 @@ const bookingDetailsSchema = z.object({
 
 export async function submitContact(input: ContactSubmission): Promise<ContactReceipt> {
   const payload = contactSchema.parse(input)
-  const result = await execute<unknown>('lead-intake', payload)
+  const result = await execute<unknown>('/api/public/contact', payload)
   const receipt = contactReceiptSchema.safeParse(result)
   if (!receipt.success) throw new Error('The server could not confirm your message. Please contact the team before submitting again.')
   return receipt.data
@@ -83,11 +61,11 @@ export async function getContactTracking(token: string): Promise<ContactTracking
     service: z.string(),
     submittedAt: z.iso.datetime({ offset: true }),
     updatedAt: z.iso.datetime({ offset: true }),
-  }).parse(await execute<unknown>('tracking', { token }))
+  }).parse(await execute<unknown>(`/api/public/contact/tracking/${encodeURIComponent(token)}`, undefined, 'GET'))
 }
 
 export async function getMeetingTypes(): Promise<{ timezone: string; meetingTypes: MeetingType[] }> {
-  const result = await execute<unknown>('booking.options')
+  const result = await execute<unknown>('/api/public/booking/options', undefined, 'GET')
   return z.object({
     timezone: z.string().min(1),
     meetingTypes: z.array(z.object({
@@ -100,7 +78,7 @@ export async function getMeetingTypes(): Promise<{ timezone: string; meetingType
 }
 
 export async function getMeetingSlots(input: { date: string; meetingTypeId: string; timezone: string }): Promise<MeetingSlot[]> {
-  const result = await execute<unknown>('booking.slots', input)
+  const result = await execute<unknown>('/api/public/booking/slots', input)
   return z.object({
     slots: z.array(z.object({ startsAt: z.iso.datetime(), endsAt: z.iso.datetime() })),
   }).parse(result).slots
@@ -108,20 +86,20 @@ export async function getMeetingSlots(input: { date: string; meetingTypeId: stri
 
 export async function createBooking(input: BookingSubmission): Promise<BookingDetails> {
   const payload = bookingSchema.parse(input)
-  const result = bookingDetailsSchema.safeParse(await execute<unknown>('booking.create', payload))
+  const result = bookingDetailsSchema.safeParse(await execute<unknown>('/api/public/booking', payload))
   if (!result.success) throw new Error('The server could not confirm the booking. Contact the team before trying again.')
   return result.data
 }
 
 export async function getBooking(token: string): Promise<BookingDetails> {
   if (token.length < 40 || token.length > 128) throw new Error('This booking link is invalid.')
-  const result = bookingDetailsSchema.safeParse(await execute<unknown>('booking.manage', { token }))
+  const result = bookingDetailsSchema.safeParse(await execute<unknown>(`/api/public/booking/manage/${encodeURIComponent(token)}`, undefined, 'GET'))
   if (!result.success) throw new Error('The server returned invalid booking details. Contact the team.')
   return result.data
 }
 
 export async function cancelBooking(token: string): Promise<{ ref: string; status: string; notificationSent: boolean }> {
-  const result = await execute<unknown>('booking.cancel', { token })
+  const result = await execute<unknown>('/api/public/booking/cancel', { token })
   return z.object({
     ref: z.string().min(1),
     status: z.literal('cancelled'),

@@ -1,49 +1,50 @@
-import { Client, Databases, Query } from 'appwrite'
 import { getPublicConfig } from '../config/env'
-import { COLLECTIONS } from '../config/constants'
-
 const config = getPublicConfig()
-
-const client = new Client()
-  .setEndpoint(config.appwriteEndpoint)
-  .setProject(config.appwriteProjectId)
-
-const databases = new Databases(client)
 
 export type PublicDocument = Record<string, unknown> & { $id: string }
 
-async function list(collectionId: string, queries: string[] = []) {
-  if (!config.appwriteEndpoint || !config.appwriteProjectId || !config.appwriteDatabaseId) {
-    throw new Error('Appwrite is not configured')
-  }
-  const response = await databases.listDocuments({
-    databaseId: config.appwriteDatabaseId,
-    collectionId,
-    queries,
-  })
-  return response.documents as PublicDocument[]
+async function list(collectionId: string): Promise<PublicDocument[]> {
+  const collection = collectionId === 'case_studies' ? 'case-studies' : collectionId
+  const response = await fetch(`${config.apiUrl}/api/public/${collection}`, { headers: { accept: 'application/json' } })
+  if (!response.ok) throw new Error('Public content could not be loaded')
+  return response.json()
 }
 
 export function getPublishedServices() {
-  return list(COLLECTIONS.services, [Query.equal('published', true), Query.orderAsc('order'), Query.limit(100)])
+  return list('services')
 }
 
 export function getPublishedCaseStudies() {
-  return list(COLLECTIONS.caseStudies, [Query.equal('published', true), Query.orderDesc('$createdAt'), Query.limit(100)])
+  return list('case_studies')
 }
 
 export function getPublishedTestimonials() {
-  return list(COLLECTIONS.testimonials, [Query.equal('published', true), Query.limit(100)])
+  return list('testimonials')
 }
 
 export function getPublishedPosts() {
-  return list(COLLECTIONS.posts, [Query.orderDesc('publishedAt'), Query.limit(100)])
+  return list('posts')
 }
 
 export function getPlans() {
-  return list(COLLECTIONS.plans, [Query.orderAsc('order'), Query.limit(100)])
+  return list('plans')
 }
 
 export function getFaqs(scope = 'home') {
-  return list(COLLECTIONS.faqs, [Query.equal('scope', scope), Query.orderAsc('order'), Query.limit(100)])
+  const url = new URL(`${config.apiUrl}/api/public/faqs`)
+  url.searchParams.set('scope', scope)
+  return fetch(url).then(async (response): Promise<PublicDocument[]> => {
+    if (!response.ok) throw new Error('FAQs could not be loaded')
+    return response.json()
+  })
+}
+
+export async function getCaseStudyBySlug(slug: string) {
+  const docs = await list('case_studies')
+  return docs.find((item) => item.slug === slug) ?? null
+}
+
+export async function getPostBySlug(slug: string) {
+  const docs = await list('posts')
+  return docs.find((item) => item.slug === slug) ?? null
 }

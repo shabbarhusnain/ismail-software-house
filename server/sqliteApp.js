@@ -1,0 +1,463 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import express from 'express'
+import helmet from 'helmet'
+import cors from 'cors'
+import rateLimit from 'express-rate-limit'
+import nodemailer from 'nodemailer'
+import { z } from 'zod'
+import { DatabaseSync } from 'node:sqlite'
+
+const dataDir = path.resolve('data')
+fs.mkdirSync(dataDir, { recursive: true })
+const dbPath = process.env.SQLITE_DATABASE || path.join(dataDir, 'ismail.sqlite')
+const db = new DatabaseSync(dbPath)
+db.exec('PRAGMA foreign_keys = ON')
+db.exec('PRAGMA journal_mode = WAL')
+db.exec(`
+  CREATE TABLE IF NOT EXISTS services (
+    id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+    summary TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '',
+    deliverables TEXT NOT NULL DEFAULT '[]', tech_tags TEXT NOT NULL DEFAULT '[]',
+    timeline_range TEXT NOT NULL DEFAULT '', faq TEXT NOT NULL DEFAULT '[]',
+    sort_order INTEGER NOT NULL DEFAULT 0, published INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE TABLE IF NOT EXISTS faqs (
+    id TEXT PRIMARY KEY, question TEXT NOT NULL, answer TEXT NOT NULL,
+    scope TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+    price_from_pkr REAL NOT NULL, price_from_usd REAL NOT NULL,
+    features TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS case_studies (
+    id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+    client_name TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
+    challenge TEXT NOT NULL DEFAULT '', solution TEXT NOT NULL DEFAULT '',
+    results TEXT NOT NULL DEFAULT '[]', stack TEXT NOT NULL DEFAULT '[]',
+    duration TEXT NOT NULL DEFAULT '', published INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS testimonials (
+    id TEXT PRIMARY KEY, author_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
+    company TEXT NOT NULL DEFAULT '', quote TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0,
+    published INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS posts (
+    id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+    excerpt TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]', published_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS meeting_types (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, duration_min INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE TABLE IF NOT EXISTS availability_rules (
+    id TEXT PRIMARY KEY, weekday INTEGER NOT NULL,
+    start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+    buffer_min INTEGER NOT NULL DEFAULT 0, meeting_type_ids TEXT NOT NULL DEFAULT '[]'
+  );
+  CREATE TABLE IF NOT EXISTS availability_exceptions (
+    id TEXT PRIMARY KEY, date TEXT NOT NULL, type TEXT NOT NULL,
+    start_time TEXT, end_time TEXT
+  );
+  CREATE TABLE IF NOT EXISTS leads (
+    id TEXT PRIMARY KEY, ref TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+    email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', company TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL, service TEXT NOT NULL DEFAULT '', message TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'New', tracking_token_hash TEXT,
+    tracking_expires_at TEXT, request_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS bookings (
+    id TEXT PRIMARY KEY, ref TEXT UNIQUE NOT NULL, lead_id TEXT,
+    meeting_type_id TEXT NOT NULL, starts_at TEXT NOT NULL, ends_at TEXT NOT NULL,
+    timezone TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+    topic TEXT NOT NULL, meeting_url TEXT NOT NULL, status TEXT NOT NULL,
+    manage_token_hash TEXT UNIQUE NOT NULL, manage_expires_at TEXT NOT NULL,
+    request_hash TEXT NOT NULL, buffer_min INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
+  CREATE INDEX IF NOT EXISTS idx_leads_request_hash ON leads(request_hash);
+  CREATE INDEX IF NOT EXISTS idx_bookings_interval ON bookings(starts_at,ends_at,status);
+`)
+
+const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex')
+const randomRef = (prefix) => `ISH-${prefix}-${new Date().getUTCFullYear()}-${crypto.randomInt(0, 10000).toString().padStart(4, '0')}`
+const uniqueRef = (table, prefix) => {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const ref = randomRef(prefix)
+    const found = db.prepare(`SELECT 1 FROM ${table} WHERE ref = ?`).get(ref)
+    if (!found) return ref
+  }
+  throw new Error('Unable to allocate reference')
+}
+const jsonArray = (value) => JSON.parse(value || '[]')
+const timezone = process.env.DEFAULT_TIMEZONE || 'Asia/Karachi'
+const siteUrl = (process.env.SITE_URL || 'http://localhost:5173').replace(/\/$/, '')
+
+const serviceCount = db.prepare('SELECT count(*) AS count FROM services').get().count
+if (serviceCount === 0) {
+  const insert = db.prepare(`
+    INSERT INTO services(id,slug,name,summary,body,icon,deliverables,tech_tags,timeline_range,sort_order,published)
+    VALUES(?,?,?,?,?,?,?,?,?,?,1)
+  `)
+  const services = [
+    ['web-development', 'Web Development', 'Fast, accessible, conversion-focused websites for local businesses and growing teams.', 'Websites, landing pages, online stores and CMS-backed content.', '[]', '["React","TypeScript","PostgreSQL"]'],
+    ['web-apps-saas', 'Web Apps & SaaS', 'Secure products that turn complex workflows into dependable digital experiences.', 'Planning, UX, development and deployment.', '[]', '["React","Node.js","PostgreSQL"]'],
+    ['mobile-apps', 'Mobile Apps', 'Practical cross-platform apps for customers, operations and distributed teams.', 'Discovery, build, testing and release.', '[]', '["React Native"]'],
+    ['backend-apis', 'Backend & APIs', 'Reliable APIs, integrations and infrastructure built for real business operations.', 'Architecture, API development, integrations and monitoring.', '[]', '["Node.js","PostgreSQL"]'],
+    ['custom-software', 'Custom Software', 'Purpose-built internal tools that remove repetitive manual work.', 'Workflow discovery, system design, development and handover.', '[]', '["React","Node.js"]'],
+    ['ui-ux-design', 'UI/UX Design', 'Clear interfaces grounded in usability, strategy and accessibility.', 'Research, wireframes, UI design and design systems.', '[]', '["Figma"]'],
+    ['maintenance-support', 'Maintenance & Support', 'Ongoing updates, monitoring and responsive technical support.', 'Updates, fixes and improvements.', '[]', '["Monitoring"]'],
+    ['technical-consulting', 'Technical Consulting', 'Practical direction for architecture, delivery and modernization.', 'Technical audit, architecture and delivery planning.', '[]', '["Strategy"]'],
+  ]
+  for (let i = 0; i < services.length; i += 1) {
+    const [slug, name, summary, deliverablesDescription, techTags] = services[i]
+    insert.run(crypto.randomUUID(), slug, name, summary, `${summary} ${deliverablesDescription}`, '', deliverablesDescription ? '["Strategy","Implementation","Handover"]' : '[]', techTags, 'Confirmed after discovery', i + 1)
+  }
+}
+
+const faqCount = db.prepare('SELECT count(*) AS count FROM faqs').get().count
+if (faqCount === 0) {
+  const insert = db.prepare('INSERT INTO faqs(id,question,answer,scope,sort_order) VALUES(?,?,?,?,?)')
+  insert.run(crypto.randomUUID(), 'How do projects start?', 'Every engagement starts with a consultation and a written scope, timeline and proposal.', 'home', 1)
+  insert.run(crypto.randomUUID(), 'How is progress shared?', 'Project updates, decisions and deliverables are shared through a dedicated client workspace.', 'home', 2)
+  insert.run(crypto.randomUUID(), 'Can scope change?', 'Yes. Scope changes are documented and agreed before additional work begins.', 'home', 3)
+}
+
+const planCount = db.prepare('SELECT count(*) AS count FROM plans').get().count
+if (planCount === 0) {
+  const insert = db.prepare('INSERT INTO plans(id,name,description,price_from_pkr,price_from_usd,features,sort_order) VALUES(?,?,?,?,?,?,?)')
+  insert.run(crypto.randomUUID(), 'Fixed project', 'A defined scope, timeline and investment for a specific deliverable.', 150000, 600, '["Defined scope","Milestone plan","Launch support"]', 1)
+  insert.run(crypto.randomUUID(), 'Monthly retainer', 'Ongoing delivery capacity for products that need continuous improvement.', 75000, 300, '["Monthly capacity","Priority support","Regular reporting"]', 2)
+  insert.run(crypto.randomUUID(), 'Maintenance plan', 'Ongoing care for websites and applications after launch.', 25000, 100, '["Health monitoring","Updates","Issue response"]', 3)
+}
+
+const meetingCount = db.prepare('SELECT count(*) AS count FROM meeting_types').get().count
+if (meetingCount === 0) {
+  db.prepare('INSERT INTO meeting_types(id,name,duration_min,description,active) VALUES(?,?,?,?,1)').run('consultation-30', 'Discovery consultation', 30, 'A first conversation about the project goals and best next step.')
+  for (let weekday = 1; weekday <= 5; weekday += 1) {
+    db.prepare('INSERT OR IGNORE INTO availability_rules(id,weekday,start_time,end_time,buffer_min,meeting_type_ids) VALUES(?,?,?,?,?,?)')
+      .run(`weekday-${weekday}`, weekday, '09:00', '17:00', 15, '["consultation-30"]')
+  }
+}
+
+const app = express()
+app.disable('x-powered-by')
+app.use(helmet({ contentSecurityPolicy: false }))
+app.use(express.json({ limit: '64kb' }))
+app.use(cors({ origin: ['http://localhost:5173', 'http://localhost:5174'], methods: ['GET', 'POST'] }))
+app.set('trust proxy', 1)
+
+app.use('/api', rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please wait and try again.' },
+}))
+
+const cleanError = (res, status, message) => res.status(status).json({ error: message })
+
+app.get('/api/health', (_req, res) => res.json({ ok: true, database: 'sqlite', siteUrl }))
+
+app.get('/api/public/services', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM services WHERE published=1 ORDER BY sort_order').all()
+  res.json(rows.map((row) => ({
+    $id: row.id, slug: row.slug, name: row.name, summary: row.summary, body: row.body,
+    icon: row.icon, deliverables: jsonArray(row.deliverables), techTags: jsonArray(row.tech_tags),
+    timelineRange: row.timeline_range, faq: row.faq, order: row.sort_order, published: Boolean(row.published),
+  })))
+})
+
+app.get('/api/public/faqs', (req, res) => {
+  const scope = z.enum(['home']).safeParse(req.query.scope || 'home')
+  if (!scope.success) return cleanError(res, 400, 'Invalid FAQ scope.')
+  const rows = db.prepare('SELECT * FROM faqs WHERE scope=? ORDER BY sort_order').all(scope.data)
+  res.json(rows.map((row) => ({ $id: row.id, question: row.question, answer: row.answer, scope: row.scope, order: row.sort_order })))
+})
+
+app.get('/api/public/plans', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM plans ORDER BY sort_order').all()
+  res.json(rows.map((row) => ({
+    $id: row.id, name: row.name, description: row.description,
+    priceFromPKR: row.price_from_pkr, priceFromUSD: row.price_from_usd,
+    features: jsonArray(row.features), order: row.sort_order,
+  })))
+})
+
+app.get('/api/public/case-studies', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM case_studies WHERE published=1 ORDER BY created_at DESC').all()
+  res.json(rows.map((row) => ({
+    $id: row.id, slug: row.slug, title: row.title, clientName: row.client_name,
+    summary: row.summary, challenge: row.challenge, solution: row.solution,
+    results: jsonArray(row.results), stack: jsonArray(row.stack), duration: row.duration,
+  })))
+})
+
+app.get('/api/public/testimonials', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM testimonials WHERE published=1 AND verified=1').all()
+  res.json(rows.map((row) => ({
+    $id: row.id, authorName: row.author_name, role: row.role, company: row.company,
+    quote: row.quote, verified: true, published: true,
+  })))
+})
+
+app.get('/api/public/posts', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM posts WHERE published_at IS NOT NULL ORDER BY published_at DESC').all()
+  res.json(rows.map((row) => ({ $id: row.id, slug: row.slug, title: row.title, excerpt: row.excerpt, body: row.body, tags: jsonArray(row.tags), publishedAt: row.published_at })))
+})
+
+const contactSchema = z.object({
+  name: z.string().trim().min(2).max(255),
+  email: z.email().max(254),
+  phone: z.string().trim().max(40).optional().default(''),
+  company: z.string().trim().max(255).optional().default(''),
+  message: z.string().trim().min(10).max(10000),
+  website: z.string().max(0).optional().default(''),
+  consent: z.boolean().refine(Boolean),
+})
+
+function withinRateLimit(req, email) {
+  const hash = sha256(`${req.ip}|${email}`)
+  const since = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+  const ipCount = db.prepare("SELECT count(*) AS count FROM leads WHERE request_hash=? AND created_at > ?").get(hash, since).count
+  const emailCount = db.prepare("SELECT count(*) AS count FROM leads WHERE email=? AND created_at > ?").get(email, since).count
+  return { allowed: ipCount < 5 && emailCount < 3, hash }
+}
+
+function createMailer() {
+  if (!process.env.SMTP_HOST || !process.env.SMTP_PORT || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD || !process.env.MAIL_FROM_SALES) return null
+  const port = Number(process.env.SMTP_PORT)
+  return nodemailer.createTransport({ host: process.env.SMTP_HOST, port, secure: port === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } })
+}
+
+app.post('/api/public/contact', async (req, res) => {
+  const parsed = contactSchema.safeParse(req.body)
+  if (!parsed.success) return cleanError(res, 400, 'Please check the required fields and try again.')
+  if (parsed.data.website) return res.status(202).json({ accepted: true })
+  const email = parsed.data.email.trim().toLowerCase()
+  const rate = withinRateLimit(req, email)
+  if (!rate.allowed) return cleanError(res, 429, 'Too many requests. Please wait before trying again.')
+  const ref = uniqueRef('leads', 'C')
+  const token = crypto.randomBytes(32).toString('base64url')
+  const trackingExpires = new Date(Date.now() + 30 * 86400000).toISOString()
+  db.prepare(`
+    INSERT INTO leads(id,ref,name,email,phone,company,source,service,message,status,tracking_token_hash,tracking_expires_at,request_hash)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `).run(crypto.randomUUID(), ref, parsed.data.name, email, parsed.data.phone, parsed.data.company, 'contact', '', parsed.data.message, 'New', sha256(token), trackingExpires, rate.hash)
+  const trackingUrl = `${siteUrl}/request-tracking?token=${encodeURIComponent(token)}`
+  let emailSent = false
+  const mailer = createMailer()
+  if (mailer && process.env.ADMIN_NOTIFY_EMAIL) {
+    try {
+      await Promise.all([
+        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: email, subject: `We received your message (${ref})`, text: `Hello ${parsed.data.name},\n\nReference: ${ref}\nTrack: ${trackingUrl}` }),
+        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: process.env.ADMIN_NOTIFY_EMAIL, subject: `New general contact · ${ref}`, text: `Reference: ${ref}\nName: ${parsed.data.name}\nEmail: ${email}\nMessage: ${parsed.data.message}` }),
+      ])
+      emailSent = true
+    } catch {
+      emailSent = false
+    }
+  }
+  res.status(201).json({ ref, trackingToken: token, trackingUrl, emailSent })
+})
+
+app.get('/api/public/contact/tracking/:token', (req, res) => {
+  const token = z.string().min(40).max(128).safeParse(req.params.token)
+  if (!token.success) return cleanError(res, 404, 'This tracking link is invalid or expired.')
+  const lead = db.prepare("SELECT * FROM leads WHERE tracking_token_hash=? AND tracking_expires_at > datetime('now')").get(sha256(token.data))
+  if (!lead) return cleanError(res, 404, 'This tracking link is invalid or expired.')
+  res.json({ ref: lead.ref, status: lead.status, service: lead.service || '', submittedAt: lead.created_at, updatedAt: lead.updated_at })
+})
+
+app.get('/api/public/booking/options', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM meeting_types WHERE active=1 ORDER BY name').all()
+  res.json({ timezone, meetingTypes: rows.map((row) => ({ id: row.id, name: row.name, durationMin: row.duration_min, description: row.description })) })
+})
+
+const slotsSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  meetingTypeId: z.string().min(1).max(36),
+  timezone: z.string().min(1).max(64),
+})
+
+function dateTimeInZone(date, time, timeZone) {
+  if (!isValidTimeZone(timeZone)) return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(time)
+  if (!match || !timeMatch) return null
+  const [, year, month, day] = match
+  const [, hour, minute] = timeMatch
+  const target = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute))
+  let candidate = target
+  for (let i = 0; i < 4; i += 1) {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(candidate))
+    const values = Object.fromEntries(parts.map((part) => [part.type, Number(part.value)]))
+    const shown = Date.UTC(values.year, values.month - 1, values.day, values.hour, values.minute)
+    candidate += target - shown
+  }
+  return new Date(candidate)
+}
+
+function isValidTimeZone(timeZone) {
+  try { new Intl.DateTimeFormat('en-US', { timeZone }).format(); return true } catch { return false }
+}
+
+app.post('/api/public/booking/slots', (req, res) => {
+  const parsed = slotsSchema.safeParse(req.body)
+  if (!parsed.success) return cleanError(res, 400, 'Choose a valid date, meeting type, and timezone.')
+  if (parsed.data.timezone !== timezone) return cleanError(res, 400, 'The selected timezone is not available for bookings.')
+  const meeting = db.prepare('SELECT * FROM meeting_types WHERE id=? AND active=1').get(parsed.data.meetingTypeId)
+  if (!meeting) return cleanError(res, 404, 'Meeting type not found.')
+  const weekday = new Date(`${parsed.data.date}T00:00:00Z`).getUTCDay()
+  const rules = db.prepare('SELECT * FROM availability_rules WHERE weekday=?').all(weekday)
+  const exceptions = db.prepare('SELECT * FROM availability_exceptions WHERE date=?').all(parsed.data.date)
+  const slots = new Map()
+  for (const rule of rules) {
+    const meetingIds = jsonArray(rule.meeting_type_ids)
+    if (meetingIds.length > 0 && !meetingIds.includes(parsed.data.meetingTypeId)) continue
+    const start = dateTimeInZone(parsed.data.date, rule.start_time, timezone)
+    const end = dateTimeInZone(parsed.data.date, rule.end_time, timezone)
+    if (!start || !end) continue
+    const step = (meeting.duration_min + rule.buffer_min) * 60000
+    for (let cursor = start.getTime(); cursor + meeting.duration_min * 60000 <= end.getTime(); cursor += step) {
+      const slotStart = cursor
+      const slotEnd = cursor + meeting.duration_min * 60000
+      if (slotStart <= Date.now()) continue
+      const blocked = exceptions.some((item) => item.type === 'blocked'
+        && item.start_time && item.end_time
+        && slotStart < dateTimeInZone(parsed.data.date, item.end_time, timezone).getTime()
+        && slotEnd > dateTimeInZone(parsed.data.date, item.start_time, timezone).getTime())
+      const busy = db.prepare("SELECT 1 FROM bookings WHERE status IN ('pending','confirmed','rescheduled') AND starts_at < ? AND ends_at > ? LIMIT 1")
+        .get(new Date(slotEnd).toISOString(), new Date(slotStart).toISOString())
+      if (!blocked && !busy) slots.set(new Date(slotStart).toISOString(), { startsAt: new Date(slotStart).toISOString(), endsAt: new Date(slotEnd).toISOString() })
+    }
+  }
+  res.json({ slots: [...slots.values()].sort((a, b) => a.startsAt.localeCompare(b.startsAt)) })
+})
+
+const bookingSchema = z.object({
+  meetingTypeId: z.string().min(1).max(36),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  startsAt: z.iso.datetime(),
+  timezone: z.string().min(1).max(64),
+  service: z.string().trim().min(1).max(128),
+  projectBrief: z.string().trim().min(10).max(10000),
+  name: z.string().trim().min(2).max(255),
+  email: z.email().max(254),
+  phone: z.string().trim().max(40).optional().default(''),
+  company: z.string().trim().max(255).optional().default(''),
+  website: z.string().max(0).optional().default(''),
+  consent: z.boolean().refine(Boolean),
+})
+
+function escapeIcs(value = '') {
+  return String(value).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;')
+}
+function icsDate(value) { return new Date(value).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '') }
+function buildIcs(booking, meetingName, cancelled = false) {
+  return ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Ismail Software House//Consultation//EN','CALSCALE:GREGORIAN',`METHOD:${cancelled ? 'CANCEL' : 'PUBLISH'}`,'BEGIN:VEVENT',
+    `UID:${escapeIcs(`${booking.id}@localhost`)}`,`DTSTAMP:${icsDate(new Date())}`,`DTSTART:${icsDate(booking.starts_at)}`,`DTEND:${icsDate(booking.ends_at)}`,
+    `STATUS:${cancelled ? 'CANCELLED' : 'CONFIRMED'}`,`SUMMARY:${escapeIcs(`Ismail Software House consultation — ${meetingName}`)}`,'DESCRIPTION:Consultation with Ismail Software House',
+    `LOCATION:${escapeIcs(booking.meeting_url)}`,`URL:${escapeIcs(booking.meeting_url)}`,'END:VEVENT','END:VCALENDAR',''].join('\r\n')
+}
+
+app.post('/api/public/booking', async (req, res) => {
+  const parsed = bookingSchema.safeParse(req.body)
+  if (!parsed.success) return cleanError(res, 400, 'Please check the booking details and try again.')
+  if (parsed.data.website) return res.status(202).json({ accepted: true })
+  if (parsed.data.timezone !== timezone) return cleanError(res, 400, 'The selected timezone is not available for bookings.')
+  const email = parsed.data.email.trim().toLowerCase()
+  const meeting = db.prepare('SELECT * FROM meeting_types WHERE id=? AND active=1').get(parsed.data.meetingTypeId)
+  if (!meeting) return cleanError(res, 404, 'Meeting type not found.')
+  const startsAt = new Date(parsed.data.startsAt)
+  const endsAt = new Date(startsAt.getTime() + meeting.duration_min * 60000)
+  if (!Number.isFinite(startsAt.getTime()) || startsAt.getTime() <= Date.now()) return cleanError(res, 409, 'That time is no longer available.')
+  const alreadyBooked = db.prepare("SELECT 1 FROM bookings WHERE status IN ('pending','confirmed','rescheduled') AND starts_at < ? AND ends_at > ? LIMIT 1").get(endsAt.toISOString(), startsAt.toISOString())
+  if (alreadyBooked) return cleanError(res, 409, 'That time was just booked. Please choose another slot.')
+  const duplicateSlot = db.prepare("SELECT 1 FROM bookings WHERE starts_at=? LIMIT 1").get(startsAt.toISOString())
+  if (duplicateSlot) return cleanError(res, 409, 'That time was just booked. Please choose another slot.')
+  const ref = uniqueRef('bookings', 'B')
+  const leadRef = uniqueRef('leads', 'L')
+  const manageToken = crypto.randomBytes(32).toString('base64url')
+  const requestHash = sha256(`${req.ip}|${email}`)
+  const roomToken = crypto.randomBytes(20).toString('hex')
+  const meetingUrl = `https://meet.jit.si/ish-consult-${roomToken}`
+  db.exec('BEGIN')
+  try {
+    const leadId = crypto.randomUUID()
+    db.prepare(`
+      INSERT INTO leads(id,ref,name,email,phone,company,source,service,message,status,request_hash)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)
+    `).run(leadId, leadRef, parsed.data.name, email, parsed.data.phone, parsed.data.company, 'booking', parsed.data.service, parsed.data.projectBrief, 'Meeting booked', requestHash)
+    const bookingId = crypto.randomUUID()
+    db.prepare(`
+      INSERT INTO bookings(id,ref,lead_id,meeting_type_id,starts_at,ends_at,timezone,name,email,topic,meeting_url,status,manage_token_hash,manage_expires_at,request_hash,buffer_min)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `).run(bookingId, ref, leadId, meeting.id, startsAt.toISOString(), endsAt.toISOString(), timezone, parsed.data.name, email, `${parsed.data.service}\n\n${parsed.data.projectBrief}`, meetingUrl, 'confirmed', sha256(manageToken), new Date(endsAt.getTime() + 90 * 86400000).toISOString(), requestHash, 15)
+    db.exec('COMMIT')
+    const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(bookingId)
+    const manageUrl = `${siteUrl}/booking/confirmed?token=${encodeURIComponent(manageToken)}`
+    let emailSent = false
+    const mailer = createMailer()
+    if (mailer && process.env.ADMIN_NOTIFY_EMAIL) {
+      try {
+        await Promise.all([
+          mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: email, subject: `Consultation confirmed (${ref})`, text: `Your consultation is confirmed.\nReference: ${ref}\nMeeting: ${meetingUrl}\nManage: ${manageUrl}`, icalEvent: { filename: `${ref}.ics`, method: 'PUBLISH', content: buildIcs(booking, meeting.name) } }),
+          mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: process.env.ADMIN_NOTIFY_EMAIL, subject: `New consultation booking · ${ref}`, text: `Reference: ${ref}\nName: ${parsed.data.name}\nEmail: ${email}\nProject brief: ${parsed.data.projectBrief}` }),
+        ])
+        emailSent = true
+      } catch { emailSent = false }
+    }
+    res.status(201).json({
+      ref, status: 'confirmed', meetingType: meeting.name, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(),
+      timezone, name: parsed.data.name, email, topic: `${parsed.data.service}\n\n${parsed.data.projectBrief}`,
+      meetingUrl, manageToken, ics: buildIcs(booking, meeting.name), emailSent,
+    })
+  } catch {
+    db.exec('ROLLBACK')
+    return cleanError(res, 409, 'That time was just booked. Please choose another slot.')
+  }
+})
+
+const manageSchema = z.object({ token: z.string().min(40).max(128) })
+app.get('/api/public/booking/manage/:token', (req, res) => {
+  const parsed = manageSchema.safeParse({ token: req.params.token })
+  if (!parsed.success) return cleanError(res, 404, 'This booking link is invalid.')
+  const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?").get(sha256(parsed.data.token), new Date().toISOString())
+  if (!booking) return cleanError(res, 404, 'This booking link is invalid.')
+  res.json({ ref: booking.ref, status: booking.status, meetingType: booking.meeting_name, startsAt: booking.starts_at, endsAt: booking.ends_at, timezone: booking.timezone, name: booking.name, email: booking.email, topic: booking.topic, meetingUrl: booking.meeting_url, manageToken: parsed.data.token, ics: buildIcs(booking, booking.meeting_name, booking.status === 'cancelled') })
+})
+
+app.post('/api/public/booking/cancel', async (req, res) => {
+  const parsed = manageSchema.safeParse(req.body)
+  if (!parsed.success) return cleanError(res, 404, 'This booking link is invalid.')
+  const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?").get(sha256(parsed.data.token), new Date().toISOString())
+  if (!booking) return cleanError(res, 404, 'This booking link is invalid.')
+  if (new Date(booking.starts_at).getTime() <= Date.now()) return cleanError(res, 409, 'A meeting that has already started cannot be cancelled online.')
+  db.prepare("UPDATE bookings SET status='cancelled',updated_at=CURRENT_TIMESTAMP WHERE id=?").run(booking.id)
+  let emailSent = false
+  const mailer = createMailer()
+  if (mailer && process.env.ADMIN_NOTIFY_EMAIL) {
+    try {
+      await Promise.all([
+        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: booking.email, subject: `Consultation cancelled (${booking.ref})`, text: `Your consultation ${booking.ref} has been cancelled.`, icalEvent: { filename: `${booking.ref}-cancelled.ics`, method: 'CANCEL', content: buildIcs(booking, booking.meeting_name, true) } }),
+        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: process.env.ADMIN_NOTIFY_EMAIL, subject: `Consultation cancelled · ${booking.ref}`, text: `Consultation ${booking.ref} was cancelled.` }),
+      ])
+      emailSent = true
+    } catch { emailSent = false }
+  }
+  res.json({ ref: booking.ref, status: 'cancelled', notificationSent: emailSent })
+})
+
+app.use((req, res) => cleanError(res, 404, 'API route not found.'))
+
+const port = Number(process.env.PORT || 3001)
+app.listen(port, () => console.log(`SQLite API listening on port ${port}`))
