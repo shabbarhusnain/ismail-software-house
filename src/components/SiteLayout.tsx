@@ -48,9 +48,10 @@ export function ThemeToggle() {
 }
 
 export function Header() {
-  const [menuOpen, setMenuOpen] = useState(false)
+  const [menuOpenPath, setMenuOpenPath] = useState<string | null>(null)
   const [waking, setWaking] = useState(false)
   const location = useLocation()
+  const menuOpen = menuOpenPath === location.pathname
   const navRef = useRef<HTMLElement | null>(null)
   const work = useQuery({
     queryKey: ['public-header-case-studies'],
@@ -61,13 +62,9 @@ export function Header() {
   useEffect(() => subscribeServerWaking(setWaking), [])
 
   useEffect(() => {
-    setMenuOpen(false)
-  }, [location.pathname])
-
-  useEffect(() => {
     if (!menuOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false)
+      if (event.key === 'Escape') setMenuOpenPath(null)
     }
     window.addEventListener('keydown', onKeyDown)
     const firstLink = navRef.current?.querySelector('a')
@@ -107,7 +104,7 @@ export function Header() {
               type="button"
               aria-expanded={menuOpen}
               aria-controls="primary-navigation"
-              onClick={() => setMenuOpen((value) => !value)}
+              onClick={() => setMenuOpenPath(menuOpen ? null : location.pathname)}
               aria-label={siteContent.nav.toggleMenu}
             >
               {menuOpen ? <X size={22} aria-hidden="true" /> : <Menu size={22} aria-hidden="true" />}

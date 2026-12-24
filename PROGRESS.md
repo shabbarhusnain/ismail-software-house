@@ -1,175 +1,21 @@
 # Progress
 
-## 2026-12-24
+## 2026-12-24 (Earlier session)
+- Created branch `complete-app`, removed Appwrite leftovers, audited repo in `docs/audit.md`, and completed initial SQLite API & basic frontend updates.
+
+## 2026-12-25 (Completion pass — Phases 1 through 11)
 
 ### Done
+- **Phase 1 (Unified Server Foundation):** Created `server/createApp.js`, `server/db/sqlite.js` (with async transaction mutex), `server/db/postgres.js` (placeholder converter, pool max 5, 10 s timeout, wake-up retries), `server/db/migrations.js` (`schema_migrations` + Postgres advisory lock), `server/db/seed.js` / `seedData.js`, `server/logger.js` (structured JSON + PII redaction), `server/security.js`, `server/time.js`, `server/validation.js`, and unified `server/app.js`. Fixed `express-rate-limit` deprecation import and `headersSent` guard in error handler.
+- **Phase 2 (Public Content API):** `/api/v1/services`, `/services/:slug`, `/plans`, `/case-studies`, `/case-studies/:slug`, `/posts`, `/posts/:slug` (`published_at <= now`), `/faqs?scope=`, `/testimonials` (`verified && consent_to_publish && published`), all with `Cache-Control` + `ETag` / 304.
+- **Phase 3 (Contact & Tracking + Outbox):** Contact endpoint with honeypot, 3 s min fill-time bot check, optional Turnstile, per-IP (5/hr) + per-email (3/day) limits, peppered tokens, `timingSafeEqual` tracking endpoint (status & dates only), `email_outbox` worker with exponential backoff & daily quota soft guard, Brevo HTTPS + console providers, HTML-escaped email templates.
+- **Phase 4 (Booking):** Exact `Asia/Karachi` slot calculation (`GET` & `POST /api/v1/booking/slots`), atomic booking creation (fixed SQLite race condition with transaction mutex + fixed cancelled slot rebooking bug), 20-way concurrency test verified (1×201, 19×409), ICS endpoint (CRLF + escaped text), manage & idempotent cancel endpoints, Jitsi random URLs.
+- **Phase 5 & 6 (Frontend Foundation & Public Pages):** Reconciled `src/styles/tokens.css`, `src/index.css`, `src/App.css`, `pages.css`, `leadCapture.css` with high-contrast dark & light themes, 44px touch targets, visible mobile theme toggle, Escape-closable mobile menu, global waking-server banner (>3 s), shared UI primitives (`SkeletonGrid`, `EmptyState`, `ErrorState`, `Accordion`, `Modal`), centralized copy (`src/content/siteContent.ts`), removed fake portal nav link, upgraded Home, Services, Plans, Process, Work (`own_project` label), Insights (reading time + Article JSON-LD), About, Contact (env contact info + error summary focus), Request Tracking (interactive lookup form), 3-step Booking (optional budget range, dynamic notice/days, `SLOT_TAKEN` refresh, confirm modal, fixed query invalidation), Privacy & Terms (accurate Neon/Brevo/Cloudflare/Render disclosure).
+- **Phase 7 (Owner Admin Area):** Full API (`server/routes/adminRoutes.js`) and lazy-loaded UI (`src/features/admin/AdminPage.tsx` + `admin.css`): Overview, Inquiries (filter, notes, status, copy email), Bookings (upcoming/past/all, cancel modal + email, complete/no-show), Availability (weekly rules, blocked dates, meeting types, settings), Content CRUD (Services, Plans, Case Studies, Posts, FAQs, Testimonials with verified+consent guard + live card preview), Email log with retry, CSV exports (formula-injection safe), Retention purge modal (>24 months) + CLI script, Audit log.
+- **Phase 8–11 (Hardening, SEO, CI, Hosting):** Added `public/_headers`, `public/_redirects`, `public/robots.txt`, generated `public/og.png` (1200×630) and `public/sitemap.xml`, updated `Dockerfile` (multi-stage alpine non-root + `HEALTHCHECK`), `docker-compose.yml`, `render.yaml`, `.env.example`, `.env.backend.example`, `.github/workflows/{ci,keep-warm,backup}.yml`, `.github/dependabot.yml`, `lighthouserc.json`, `playwright.config.ts`, `e2e/smoke.spec.ts`, `SECURITY_CHECKLIST.md`, `HOSTING.md`, `docs/architecture.md`, `FINAL_REPORT.md`.
 
-- Created the `complete-app` branch.
-- Ran baseline lint, tests and build successfully.
-- Audited the current app against `COMPLETION_PLAN.md`.
-- Removed Appwrite runtime code/configuration references.
-- Confirmed the SQLite API starts and serves health, services and booking options locally.
-- Removed fake homepage portal/dashboard values.
-
-### Current state
-
-- The local SQLite API is usable.
-- The baseline build passes.
-- PostgreSQL and Docker live verification remain environment-dependent.
-- Phases 1-11 are pending implementation.
-
-### Next
-
-- Phase 2: public content endpoint coverage and cache/ETag behavior.
-
-### Phase 0 checks
-
-- lint: pass
-
-## 2026-12-24 — Phase 8
-
-### Done
-
-- Added Helmet CSP/security headers.
-- Added Cloudflare `_headers` and `_redirects`.
-- Added strict Zod unknown-field rejection to contact, slot, booking and login schemas.
-- Added admin login rate limiting.
-- Updated security checklist and evidence pointers.
-
-### Checks
-
-- lint: pass
-- typecheck: pass
-- test: pass
-- build: pass
-- live PostgreSQL smoke: not run because no valid local PostgreSQL credentials are provisioned
-- typecheck: pass
-- test: pass (3 tests)
-- build: pass
-
-## 2026-12-24 — Phase 6
-
-### Done
-
-- Verified public home, services, work, booking and 404 browser states.
-- Confirmed work and content collections use honest empty states.
-- Verified booking step 1 and step 2 render and meeting types load.
-- Added `/booking/manage` route parity.
-- Removed the remaining fake quote label and fake homepage dashboard copy.
-
-### Checks
-
-- lint: pass
-- typecheck: pass
-- test: pass
-- build: pass
-- browser smoke: home, services, work, booking and 404 pass
-
-## 2026-12-24 — Phase 1
-
-### Done
-
-- Added validated server startup configuration.
-- Added request ID headers and safe structured error responses.
-- Added `/api/v1/health` and `/api/v1/ready`.
-- Added direct `/api/v1` public, contact and booking routes.
-- Kept the SQLite implementation isolated to development.
-
-### Checks
-
-- lint: pass with one existing React Hook Form warning
-- typecheck: pass
-- test: pass (5 tests)
-- build: pass
-- live smoke: health, ready and versioned services pass
-
-## 2026-12-24 — Phase 2
-
-### Done
-
-- Added `/api/v1/services/:slug`.
-- Added `/api/v1/case-studies/:slug`.
-- Added `/api/v1/posts/:slug`.
-- Added cache headers and ETags for public content.
-- Testimonials return only published, verified records.
-- Case studies and posts default to honest empty states when no real records exist.
-
-### Checks
-
-- lint: pass with one existing React Hook Form warning
-- typecheck: pass
-- test: pass
-- build: pass
-- live smoke: list/detail routes pass; conditional ETag request returns 304
-
-## 2026-12-24 — Phase 3
-
-### Done
-
-- Contact submissions now create a persistent inquiry and email outbox items.
-- Added console and Brevo email provider behavior with retry metadata.
-- Honeypot submissions return silent success and do not persist leads.
-- Tracking requires reference and token and returns only status/dates.
-- Public references use readable Crockford-like IDs.
-
-### Checks
-
-- valid contact: HTTP 201
-- honeypot: HTTP 202 and lead count unchanged
-- tracking: HTTP 200 and reference matched
-- outbox: accepted pending rows processed by the worker
-
-## 2026-12-24 — Phase 4
-
-### Done
-
-- Added min-notice, max-days and blocked-date enforcement.
-- Added overlap checks and booked-slot relisting after cancellation.
-- Booking and cancellation emails now use the email outbox.
-- Added reference+token manage and ICS endpoints.
-- Added peppered token hashes.
-- Verified 20-way concurrency against one slot.
-
-### Checks
-
-- concurrency: 1 success, 19 conflicts
-- create: pass
-- manage: pass
-- ICS: pass
-- cancel: pass
-- slot relisted after cancellation: pass
-
-## 2026-12-24 — Phase 7
-
-### Done
-
-- Added Argon2 owner password verification.
-- Added 8-hour admin bearer sessions and logout deletion.
-- Added overview stats, contact requests, bookings and email outbox admin reads.
-- Added login/logout/audit/session server endpoints.
-- Added an owner admin login and overview UI with no public index.
-
-### Checks
-
-- login: 200
-- missing admin bearer: 401
-- authenticated stats: 200
-- logout: 200
-- lint/typecheck/test/build: pass
-
-## 2026-12-24 — Phase 5
-
-### Done
-
-- Added pre-paint theme selection with system preference and localStorage persistence.
-- Made the theme toggle visible on phone and desktop navigation.
-- Added local design tokens and removed third-party font CSS.
-- Added API timeout/retry and waking-server copy handling.
-- Added route scroll/reset, heading focus, skip-to-content and an error boundary.
-
-### Checks
-
-- lint: pass
-- typecheck: pass
-- test: pass
-- build: pass
+### Verification Results
+- `npm run lint`: pass (0 warnings, 0 errors, 46 files)
+- `npm run typecheck`: pass (0 errors)
+- `npm test`: pass (19/19 tests, including 20-way booking concurrency, rate limiting, CORS, ETag/304, outbox retry, ICS, admin auth & guards)
+- `npm run build`: pass (`398ms`, initial JS `109.98 KB` gzip ≤ 150 KB budget, total CSS `8.84 KB` gzip ≤ 40 KB budget)

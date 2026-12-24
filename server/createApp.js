@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import cors from 'cors'
 import express from 'express'
-import rateLimit from 'express-rate-limit'
+import { rateLimit } from 'express-rate-limit'
 import helmet from 'helmet'
 import { z } from 'zod'
 import { boolParam, isTrue, parseJsonArray } from './db/helpers.js'
@@ -653,7 +653,10 @@ export function createApp({ db, config, emailProvider, logger = silentLogger }) 
   /* ---------- 404 & Error Handler ---------- */
   app.use((req, res) => sendError(res, 404, 'NOT_FOUND', `Route not found: ${req.method} ${req.path}`))
 
-  app.use((error, req, res, _next) => {
+  app.use((error, req, res, next) => {
+    if (res.headersSent) {
+      return next(error)
+    }
     if (error?.message === 'Origin not allowed') {
       return sendError(res, 403, 'FORBIDDEN', 'Origin not allowed.')
     }

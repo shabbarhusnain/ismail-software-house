@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /booking/manage
+Disallow: /booking/confirmed
+Disallow: /request-tracking
+
+Sitemap: https://ismail-software-house.pages.dev/sitemap.xml

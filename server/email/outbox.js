@@ -8,6 +8,7 @@ const DAILY_SOFT_LIMIT = 250
 
 export function createOutboxService({ db, provider, siteUrl, logger }) {
   let processing = false
+  let currentRun = null
 
   async function enqueue(recipient, template, payload, { nextAttemptAt } = {}, executor = db) {
     if (!recipient) return null
@@ -32,8 +33,9 @@ export function createOutboxService({ db, provider, siteUrl, logger }) {
   }
 
   async function processPending() {
-    if (processing) return { processed: 0, sent: 0, failed: 0, deferred: 0 }
+    if (processing) return currentRun || { processed: 0, sent: 0, failed: 0, deferred: 0 }
     processing = true
+    currentRun = (async () => {
     const summary = { processed: 0, sent: 0, failed: 0, deferred: 0 }
     try {
       const now = new Date().toISOString()
@@ -90,7 +92,14 @@ export function createOutboxService({ db, provider, siteUrl, logger }) {
       return summary
     } finally {
       processing = false
+      currentRun = null
     }
+    })()
+    return currentRun
+  }
+
+  async function flush() {
+    if (currentRun) await currentRun.catch(() => {})
   }
 
   async function retryById(id) {
@@ -118,6 +127,7 @@ export function createOutboxService({ db, provider, siteUrl, logger }) {
   return {
     enqueue,
     processPending,
+    flush,
     retryById,
     startWorker,
   }

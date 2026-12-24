@@ -17,6 +17,8 @@ export function createSqliteDb(sqlitePath) {
     })
   }
 
+  let txChain = Promise.resolve()
+
   const adapter = {
     dialect: 'sqlite',
     raw,
@@ -36,20 +38,25 @@ export function createSqliteDb(sqlitePath) {
       const result = stmt.run(...bindParams(params))
       return { changes: Number(result.changes || 0) }
     },
-    async transaction(fn, { immediate = false } = {}) {
-      raw.exec(immediate ? 'BEGIN IMMEDIATE' : 'BEGIN')
-      try {
-        const result = await fn(adapter)
-        raw.exec('COMMIT')
-        return result
-      } catch (error) {
+    transaction(fn, { immediate = false } = {}) {
+      const runTx = async () => {
+        raw.exec(immediate ? 'BEGIN IMMEDIATE' : 'BEGIN')
         try {
-          raw.exec('ROLLBACK')
-        } catch {
-          // Ignore rollback failure when transaction already ended
+          const result = await fn(adapter)
+          raw.exec('COMMIT')
+          return result
+        } catch (error) {
+          try {
+            raw.exec('ROLLBACK')
+          } catch {
+            // Ignore rollback failure when transaction already ended
+          }
+          throw error
         }
-        throw error
       }
+      const next = txChain.then(runTx, runTx)
+      txChain = next.then(() => undefined, () => undefined)
+      return next
     },
     async ping() {
       const row = raw.prepare('SELECT 1 AS ok').get()

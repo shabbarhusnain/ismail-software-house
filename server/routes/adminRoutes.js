@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import * as argon2 from '@node-rs/argon2'
 import { Router } from 'express'
-import rateLimit from 'express-rate-limit'
+import { rateLimit } from 'express-rate-limit'
 import { boolParam, isTrue, parseJsonArray } from '../db/helpers.js'
 import { seedDatabase } from '../db/seed.js'
 import {

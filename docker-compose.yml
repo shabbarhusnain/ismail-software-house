@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: ismail
       POSTGRES_USER: ismail
-      POSTGRES_PASSWORD: ismail
+      POSTGRES_PASSWORD: ismail_local_dev_only
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -12,20 +12,32 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-  backend:
+    ports:
+      - "5432:5432"
+
+  api:
     build: .
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://ismail:ismail@postgres:5432/ismail
+      NODE_ENV: development
+      PORT: "3001"
+      DATABASE_URL: postgresql://ismail:ismail_local_dev_only@postgres:5432/ismail
       PGSSL: disable
-      PORT: 3001
-      CORS_ORIGIN: http://localhost:5173
-      SITE_URL: http://localhost:5173
-      DEFAULT_TIMEZONE: Asia/Karachi
+      PUBLIC_SITE_URL: http://localhost:5173
+      CORS_ORIGINS: http://localhost:5173
+      EMAIL_PROVIDER: console
+      TIMEZONE: Asia/Karachi
+      TOKEN_PEPPER: local-compose-pepper-change-this-in-production-0123456789
       SEED_ON_START: "true"
     ports:
       - "3001:3001"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   postgres_data:

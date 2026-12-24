@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: ismail-software-house-api
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3001"
+      - key: TIMEZONE
+        value: Asia/Karachi
+      - key: LOG_LEVEL
+        value: info
+      - key: EMAIL_PROVIDER
+        value: brevo
+      - key: SEED_ON_START
+        value: "true"
+      - key: PG_POOL_MAX
+        value: "5"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+      - key: PUBLIC_SITE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: Ismail Software House
+      - key: OWNER_NOTIFY_EMAIL
+        sync: false
+      - key: TOKEN_PEPPER
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD_HASH
+        sync: false
+      - key: TURNSTILE_SECRET
+        sync: false

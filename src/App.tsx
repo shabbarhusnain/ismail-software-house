@@ -1,5 +1,4 @@
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { Helmet, HelmetProvider } from 'react-helmet-async'
+import { useQuery } from '@tanstack/react-query'
 import {
   ArrowRight,
   Boxes,
@@ -9,26 +8,38 @@ import {
   Layers3,
   LayoutDashboard,
   MoveUpRight,
-  Play,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
 import { lazy, Suspense, useEffect } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { getFaqs, getPublishedServices, getPublishedTestimonials } from './services/publicContent'
-import type { PublicDocument } from './services/publicContent'
+import { HelmetProvider } from 'react-helmet-async'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { Footer, Header, PageShell, SeoHead, WhatsAppButton } from './components/SiteLayout'
+import { Accordion, EmptyState, ErrorState, SkeletonGrid } from './components/ui'
 import { getPublicConfig } from './config/env'
-import { Footer, Header, PageShell } from './components/SiteLayout'
+import { siteInfo } from './config/siteInfo'
+import { siteContent } from './content/siteContent'
+import {
+  getFaqs,
+  getPlans,
+  getPublishedCaseStudies,
+  getPublishedServices,
+  getPublishedTestimonials,
+} from './services/publicContent'
+import type { PublicDocument } from './services/publicContent'
 import './App.css'
 
 const named = <T extends Record<string, React.ComponentType>>(loader: () => Promise<T>, name: keyof T & string) =>
   lazy(async () => ({ default: (await loader())[name] }))
+
 const loadLeads = () => import('./features/leads/LeadCapture')
 const loadPages = () => import('./features/pages/ContentPages')
+
 const BookingPage = named(loadLeads, 'BookingPage')
 const BookingConfirmedPage = named(loadLeads, 'BookingConfirmedPage')
-const ContactForm = named(loadLeads, 'ContactForm')
+const ContactPageContent = named(loadLeads, 'ContactPageContent')
 const ContactTrackingPage = named(loadLeads, 'ContactTrackingPage')
+
 const ServicesPage = named(loadPages, 'ServicesPage')
 const ServiceDetailPage = named(loadPages, 'ServiceDetailPage')
 const WorkPage = named(loadPages, 'WorkPage')
@@ -38,144 +49,285 @@ const InsightsPage = named(loadPages, 'InsightsPage')
 const PostDetailPage = named(loadPages, 'PostDetailPage')
 const ProcessPage = named(loadPages, 'ProcessPage')
 const AboutPage = named(loadPages, 'AboutPage')
-const ClientLoginPage = named(loadPages, 'ClientLoginPage')
 const PrivacyPage = named(loadPages, 'PrivacyPage')
 const TermsPage = named(loadPages, 'TermsPage')
 const NotFoundPage = named(loadPages, 'NotFoundPage')
+
 const AdminPage = lazy(() => import('./features/admin/AdminPage'))
 
 function HomePage() {
-  const servicesQuery = useQuery({ queryKey: ['public-services'], queryFn: getPublishedServices })
-  const faqsQuery = useQuery({ queryKey: ['public-faqs-home'], queryFn: () => getFaqs('home') })
-  const testimonialsQuery = useQuery({ queryKey: ['public-testimonials'], queryFn: getPublishedTestimonials })
-  const testimonials = testimonialsQuery.data?.filter((item) => item.verified === true) ?? []
+  const config = getPublicConfig()
+  const servicesQuery = useQuery({ queryKey: ['public-services'], queryFn: getPublishedServices, staleTime: 5 * 60_000 })
+  const plansQuery = useQuery({ queryKey: ['public-plans'], queryFn: getPlans, staleTime: 5 * 60_000 })
+  const workQuery = useQuery({ queryKey: ['public-caseStudies'], queryFn: getPublishedCaseStudies, staleTime: 5 * 60_000 })
+  const faqsQuery = useQuery({ queryKey: ['public-faqs-home'], queryFn: () => getFaqs('home'), staleTime: 5 * 60_000 })
+  const testimonialsQuery = useQuery({ queryKey: ['public-testimonials'], queryFn: getPublishedTestimonials, staleTime: 5 * 60_000 })
+
+  const testimonials = testimonialsQuery.data?.filter((item) => item.verified === true && item.published === true) ?? []
+  const featuredWork = workQuery.data?.slice(0, 3) ?? []
   const iconForIndex = [Globe2, Layers3, Boxes, Code2, LayoutDashboard, Sparkles]
+
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'ProfessionalService',
+    name: siteContent.brand.name,
+    url: config.siteUrl,
+    areaServed: ['Pakistan', 'Worldwide'],
+    address: {
+      '@type': 'PostalAddress',
+      addressLocality: 'Bhowana, Chiniot',
+      addressCountry: 'PK',
+    },
+    ...(siteInfo.email ? { email: siteInfo.email } : {}),
+  }
 
   return (
     <>
-      <Helmet>
-        <title>Ismail Software House | Digital Products & Software</title>
-        <meta name="description" content="Ismail Software House designs and builds websites, web apps, mobile apps, internal tools, and ongoing technical support." />
-        <link rel="canonical" href={getPublicConfig().siteUrl + '/'} />
-      </Helmet>
+      <SeoHead
+        title="Ismail Software House | Websites, Web Apps & Custom Software"
+        description="Ismail Software House builds fast websites, web apps, mobile apps, and custom software for local businesses in Pakistan and online clients."
+        path="/"
+        jsonLd={jsonLd}
+      />
       <Header />
       <main id="main-content">
         <section className="hero-section">
-          <div className="hero-glow hero-glow-one" />
-          <div className="hero-glow hero-glow-two" />
           <div className="hero-inner">
             <div className="hero-copy">
-              <div className="eyebrow"><span><Sparkles size={13} /></span> Software, built for the way you work</div>
-              <h1>We build digital products that <em>move businesses forward.</em></h1>
-              <p>From your first idea to launch and beyond, we design, develop, and operate high-quality digital experiences.</p>
+              <div className="eyebrow">
+                <span aria-hidden="true"><Sparkles size={13} /></span>
+                {siteContent.home.eyebrow}
+              </div>
+              <h1>{siteContent.home.titleLead} <em>{siteContent.home.titleAccent}</em></h1>
+              <p>{siteContent.home.subtitle}</p>
               <div className="hero-actions">
-                <Link className="button button-primary" to="/booking">Book a consultation <ArrowRight size={17} /></Link>
-                <Link className="button button-secondary" to="/work"><Play size={16} fill="currentColor" /> See our work</Link>
+                <Link className="button button-primary" to="/booking">
+                  {siteContent.home.primaryCta} <ArrowRight size={17} aria-hidden="true" />
+                </Link>
+                <Link className="button button-secondary" to="/services">
+                  {siteContent.home.secondaryCta}
+                </Link>
               </div>
               <div className="trust-row">
-                <span><ShieldCheck size={17} /> Secure by design</span>
-                <span><Check size={17} /> Transparent delivery</span>
+                {siteContent.home.trustPoints.map((point) => (
+                  <span key={point}>
+                    {point === 'Mobile-first & secure' ? <ShieldCheck size={16} aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}
+                    {point}
+                  </span>
+                ))}
               </div>
             </div>
             <div className="hero-product">
-              <div className="value-panel" aria-label="How we support software projects">
+              <div className="value-panel">
                 <span className="section-kicker">DISCOVERY FIRST</span>
-                <h3>A clear plan before work begins.</h3>
+                <h2>A clear plan before work begins.</h2>
                 <ul>
-                  <li><Check /> Understand the business goal</li>
-                  <li><Check /> Confirm scope and priorities</li>
-                  <li><Check /> Agree timeline and next steps</li>
+                  <li><Check size={16} aria-hidden="true" /> Understand the business goal</li>
+                  <li><Check size={16} aria-hidden="true" /> Confirm written scope and timeline</li>
+                  <li><Check size={16} aria-hidden="true" /> Ship mobile-first, secure software</li>
+                  <li><Check size={16} aria-hidden="true" /> Stay available after launch</li>
                 </ul>
               </div>
             </div>
           </div>
         </section>
 
-        <section className="capability-strip" aria-label="Capabilities">
-          <span>Strategy</span><i /> <span>Product Design</span><i /> <span>Development</span><i /> <span>Cloud Systems</span><i /> <span>Ongoing Support</span>
-        </section>
-
         <section className="section services-section">
           <div className="section-heading">
-            <div><span className="section-kicker">WHAT WE DO</span><h2>One team. <em>Every capability.</em></h2></div>
-            <Link to="/services">Explore all services <ArrowRight size={16} /></Link>
+            <div>
+              <span className="section-kicker">{siteContent.home.servicesKicker}</span>
+              <h2>{siteContent.home.servicesTitle} <em>{siteContent.home.servicesAccent}</em></h2>
+            </div>
+            <Link to="/services">{siteContent.home.servicesLink} <ArrowRight size={16} aria-hidden="true" /></Link>
           </div>
-          <div className="service-grid">
-            {servicesQuery.isLoading && <div className="content-state">Loading services...</div>}
-            {servicesQuery.isError && <div className="content-state error">Services could not be loaded.</div>}
-            {!servicesQuery.isLoading && !servicesQuery.isError && servicesQuery.data?.length === 0 && <div className="content-state">No published services yet.</div>}
-            {servicesQuery.data?.slice(0, 6).map((service, index) => {
-              const Icon = iconForIndex[index % iconForIndex.length]
-              return (
-              <Link className="service-card" to={`/services/${String(service.slug)}`} key={String(service.$id)}>
-                <span className="service-icon"><Icon size={21} /></span>
-                <h3>{String(service.name)}</h3>
-                <p>{String(service.summary)}</p>
-                <MoveUpRight className="card-arrow" size={18} />
-              </Link>
-              )
-            })}
-          </div>
+          {servicesQuery.isLoading && <SkeletonGrid count={3} />}
+          {servicesQuery.isError && (
+            <ErrorState
+              message="Services could not be loaded right now. Please try again."
+              onRetry={() => void servicesQuery.refetch()}
+            />
+          )}
+          {!servicesQuery.isLoading && !servicesQuery.isError && servicesQuery.data?.length === 0 && (
+            <EmptyState title="No services published yet" description="We are updating our service list. Please contact us directly to discuss your project." />
+          )}
+          {!servicesQuery.isLoading && !servicesQuery.isError && servicesQuery.data && servicesQuery.data.length > 0 && (
+            <div className="service-grid">
+              {servicesQuery.data.slice(0, 6).map((service, index) => {
+                const Icon = iconForIndex[index % iconForIndex.length]
+                return (
+                  <Link className="service-card" to={`/services/${String(service.slug)}`} key={String(service.$id)}>
+                    <span className="service-icon" aria-hidden="true"><Icon size={20} /></span>
+                    <h3>{String(service.name)}</h3>
+                    <p>{String(service.summary)}</p>
+                    <MoveUpRight className="card-arrow" size={18} aria-hidden="true" />
+                  </Link>
+                )
+              })}
+            </div>
+          )}
         </section>
 
         <section className="section process-preview">
           <div className="section-heading centered">
-            <div><span className="section-kicker">HOW WE WORK</span><h2>A clear path from <em>idea to impact.</em></h2></div>
+            <div>
+              <span className="section-kicker">{siteContent.home.howKicker}</span>
+              <h2>{siteContent.home.howTitle} <em>{siteContent.home.howAccent}</em></h2>
+            </div>
           </div>
-          <div className="process-line">
-            {['Discover', 'Propose', 'Design', 'Build', 'Launch', 'Support'].map((step, index) => (
+          <div className="process-line-4">
+            {siteContent.home.howSteps.map(([step, text], index) => (
               <div className="process-step" key={step}>
-                <span>{String(index + 1).padStart(2, '0')}</span>
-                <div className="process-dot" />
-                <strong>{step}</strong>
-                <p>{['Shared goals', 'Fixed scope', 'Clear direction', 'Weekly progress', 'Confident release', 'Always improving'][index]}</p>
+                <span className="process-num">{String(index + 1).padStart(2, '0')}</span>
+                <h3>{step}</h3>
+                <p>{text}</p>
               </div>
             ))}
           </div>
+          <div className="section-center-link">
+            <Link className="button button-secondary" to="/process">
+              See all six delivery phases <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          </div>
+        </section>
+
+        <section className="section why-section">
+          <div className="section-heading centered">
+            <div>
+              <span className="section-kicker">{siteContent.home.whyKicker}</span>
+              <h2>{siteContent.home.whyTitle} <em>{siteContent.home.whyAccent}</em></h2>
+            </div>
+          </div>
+          <div className="why-grid">
+            {siteContent.home.whyPoints.map(([title, body]) => (
+              <article className="why-card" key={title}>
+                <h3>{title}</h3>
+                <p>{body}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {plansQuery.data && plansQuery.data.length > 0 && (
+          <section className="section plans-preview">
+            <div className="section-heading">
+              <div>
+                <span className="section-kicker">{siteContent.home.plansKicker}</span>
+                <h2>{siteContent.home.plansTitle} <em>{siteContent.home.plansAccent}</em></h2>
+              </div>
+              <Link to="/plans">Compare plans <ArrowRight size={16} aria-hidden="true" /></Link>
+            </div>
+            <div className="plans-teaser-grid">
+              {plansQuery.data.slice(0, 3).map((plan) => {
+                const hasPkr = typeof plan.priceFromPKR === 'number'
+                const hasUsd = typeof plan.priceFromUSD === 'number'
+                return (
+                  <article className="pg-card" key={String(plan.$id)}>
+                    <h3>{String(plan.name)}</h3>
+                    <p>{String(plan.description)}</p>
+                    <strong className="plan-price">
+                      {hasPkr
+                        ? `From PKR ${Number(plan.priceFromPKR).toLocaleString()}`
+                        : 'Custom quote'}
+                      {hasPkr && hasUsd && <small> / USD {Number(plan.priceFromUSD).toLocaleString()}</small>}
+                    </strong>
+                    <Link className="pg-more" to={`/booking?service=${encodeURIComponent(String(plan.name))}`}>
+                      Discuss this plan <ArrowRight size={15} aria-hidden="true" />
+                    </Link>
+                  </article>
+                )
+              })}
+            </div>
+            <p className="plans-note">{siteContent.home.plansNote}</p>
+          </section>
+        )}
+
+        <section className="section work-preview">
+          <div className="section-heading">
+            <div>
+              <span className="section-kicker">{siteContent.home.workKicker}</span>
+              <h2>{siteContent.home.workTitle} <em>{siteContent.home.workAccent}</em></h2>
+            </div>
+            {featuredWork.length > 0 && (
+              <Link to="/work">View all work <ArrowRight size={16} aria-hidden="true" /></Link>
+            )}
+          </div>
+          {featuredWork.length > 0 ? (
+            <div className="service-grid">
+              {featuredWork.map((study) => (
+                <Link className="pg-card" to={`/work/${String(study.slug)}`} key={String(study.$id)}>
+                  <small className="pg-eyebrow">
+                    {study.kind === 'own_project' ? 'Our own project' : String(study.clientName || 'Client project')}
+                  </small>
+                  <h3>{String(study.title)}</h3>
+                  <p>{String(study.summary)}</p>
+                  <span className="pg-more">Read case study <ArrowRight size={15} aria-hidden="true" /></span>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <p className="honest-line">{siteContent.home.workEmpty}</p>
+          )}
         </section>
 
         {faqsQuery.data && faqsQuery.data.length > 0 && (
           <section className="section faq-preview">
             <div className="section-heading centered">
-              <div><span className="section-kicker">COMMON QUESTIONS</span><h2>Clear answers, <em>before we begin.</em></h2></div>
+              <div>
+                <span className="section-kicker">{siteContent.home.faqKicker}</span>
+                <h2>{siteContent.home.faqTitle} <em>{siteContent.home.faqAccent}</em></h2>
+              </div>
             </div>
-            <div className="faq-grid">
-              {faqsQuery.data.map((faq: PublicDocument) => (
-                <article className="faq-item" key={String(faq.$id)}>
-                  <h2>{String(faq.question)}</h2>
-                  <p>{String(faq.answer)}</p>
-                </article>
-              ))}
+            <div className="faq-wrap">
+              <Accordion
+                items={faqsQuery.data.map((faq: PublicDocument) => ({
+                  id: String(faq.$id),
+                  question: String(faq.question),
+                  answer: String(faq.answer),
+                }))}
+              />
             </div>
           </section>
         )}
 
         {testimonials.length > 0 && (
-          <section className="section faq-preview">
+          <section className="section">
             <div className="section-heading centered">
-              <div><span className="section-kicker">CLIENT WORDS</span><h2>What clients <em>say.</em></h2></div>
+              <div>
+                <span className="section-kicker">CLIENT WORDS</span>
+                <h2>What clients <em>say.</em></h2>
+              </div>
             </div>
             <div className="faq-grid">
               {testimonials.slice(0, 4).map((item) => (
-                <figure className="faq-item" key={String(item.$id)}>
-                  <blockquote style={{ margin: 0 }}><p>{String(item.quote)}</p></blockquote>
-                  <figcaption><strong>{String(item.authorName)}</strong>{item.role || item.company ? `, ${[item.role, item.company].filter(Boolean).join(', ')}` : ''}</figcaption>
+                <figure className="pg-card testimonial-card" key={String(item.$id)}>
+                  <blockquote><p>{String(item.quote)}</p></blockquote>
+                  <figcaption>
+                    <strong>{String(item.authorName)}</strong>
+                    {item.role || item.company ? ` — ${[item.role, item.company].filter(Boolean).join(', ')}` : ''}
+                  </figcaption>
                 </figure>
               ))}
             </div>
           </section>
         )}
 
-
         <section className="section final-cta">
           <div>
-            <span className="section-kicker">READY WHEN YOU ARE</span>
-            <h2>Let’s build something that <em>works.</em></h2>
+            <span className="section-kicker">{siteContent.home.finalKicker}</span>
+            <h2>{siteContent.home.finalTitle} <em>{siteContent.home.finalAccent}</em></h2>
           </div>
-          <Link className="button button-primary" to="/booking">Book a consultation <ArrowRight size={16} /></Link>
+          <div className="final-cta-actions">
+            <Link className="button button-primary" to="/booking">
+              {siteContent.home.primaryCta} <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+            <Link className="button button-secondary" to="/contact">
+              Send a message
+            </Link>
+          </div>
         </section>
       </main>
       <Footer />
+      <WhatsAppButton />
     </>
   )
 }
@@ -188,7 +340,7 @@ function SetupScreen() {
       <h1>Connect the API</h1>
       <p>Missing frontend environment values:</p>
       <code>{config.missing.join(', ')}</code>
-      <p>Copy <code>.env.example</code> to <code>.env</code>, set <code>VITE_API_URL</code>, and restart the site. PostgreSQL and SMTP secrets belong only in server environment variables.</p>
+      <p>Copy <code>.env.example</code> to <code>.env</code>, set <code>VITE_API_URL</code>, and restart the site.</p>
     </main>
   )
 }
@@ -197,16 +349,21 @@ function RouteManager() {
   const location = useLocation()
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' })
-    const heading = document.querySelector('h1')
-    if (heading instanceof HTMLElement) heading.setAttribute('tabindex', '-1')
-    if (heading instanceof HTMLElement) heading.focus({ preventScroll: true })
+    const timer = window.setTimeout(() => {
+      const heading = document.querySelector('h1')
+      if (heading instanceof HTMLElement) {
+        heading.setAttribute('tabindex', '-1')
+        heading.focus({ preventScroll: true })
+      }
+    }, 30)
+    return () => window.clearTimeout(timer)
   }, [location.pathname])
   return null
 }
 
 function BookingRoute() {
   return (
-    <PageShell title="Book a Consultation" path="/booking" noindex description="Share a project brief and book a consultation with our team.">
+    <PageShell title="Book a consultation" path="/booking" description="Share a short project brief and book a free discovery consultation with Ismail Software House.">
       <BookingPage />
     </PageShell>
   )
@@ -214,16 +371,16 @@ function BookingRoute() {
 
 function BookingConfirmedRoute() {
   return (
-    <PageShell title="Consultation Booking" path="/booking/confirmed" noindex>
+    <PageShell title="Manage consultation" path="/booking/manage" noindex>
       <BookingConfirmedPage />
     </PageShell>
   )
 }
 
-function ContactPage() {
+function ContactRoute() {
   return (
-    <PageShell title="Contact" path="/contact" description="Contact the Ismail Software House team about software, design, and support.">
-      <ContactForm />
+    <PageShell title="Contact" path="/contact" description="Contact Ismail Software House about websites, web apps, mobile apps, and custom software.">
+      <ContactPageContent />
     </PageShell>
   )
 }
@@ -244,8 +401,8 @@ export default function App() {
     <HelmetProvider>
       <BrowserRouter>
         <RouteManager />
-        <a className="skip-link" href="#main-content">Skip to content</a>
-        <Suspense fallback={<div className="content-state" style={{ minHeight: '100vh' }}>Loading...</div>}>
+        <a className="skip-link" href="#main-content">{siteContent.nav.skipToContent}</a>
+        <Suspense fallback={<div className="route-loading" role="status">{siteContent.states.loading}</div>}>
           <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/services" element={<ServicesPage />} />
@@ -257,13 +414,12 @@ export default function App() {
             <Route path="/insights" element={<InsightsPage />} />
             <Route path="/insights/:slug" element={<PostDetailPage />} />
             <Route path="/about" element={<AboutPage />} />
-            <Route path="/contact" element={<ContactPage />} />
+            <Route path="/contact" element={<ContactRoute />} />
             <Route path="/booking" element={<BookingRoute />} />
             <Route path="/booking/confirmed" element={<BookingConfirmedRoute />} />
             <Route path="/booking/manage" element={<BookingConfirmedRoute />} />
             <Route path="/request-tracking" element={<TrackingRoute />} />
             <Route path="/quote" element={<Navigate to="/booking" replace />} />
-            <Route path="/login" element={<ClientLoginPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/admin/*" element={<AdminPage />} />
