@@ -5,7 +5,6 @@ import express from 'express'
 import helmet from 'helmet'
 import cors from 'cors'
 import rateLimit from 'express-rate-limit'
-import nodemailer from 'nodemailer'
 import { z } from 'zod'
 import { DatabaseSync } from 'node:sqlite'
 import { loadServerConfig, ensureDataDirectory } from './config.js'
@@ -67,6 +66,12 @@ db.exec(`
     id TEXT PRIMARY KEY, date TEXT NOT NULL, type TEXT NOT NULL,
     start_time TEXT, end_time TEXT
   );
+  CREATE TABLE IF NOT EXISTS blocked_dates (
+    id TEXT PRIMARY KEY, date TEXT NOT NULL, reason TEXT NOT NULL DEFAULT ''
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS leads (
     id TEXT PRIMARY KEY, ref TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
     email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', company TEXT NOT NULL DEFAULT '',
@@ -104,6 +109,7 @@ db.exec(`
 `)
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex')
+const pepperHash = (value) => sha256(`${value}${process.env.TOKEN_PEPPER || 'local-development-token-pepper-not-for-production'}`)
 const crockfordAlphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 const randomRef = (_prefix) => {
   const random = crypto.randomBytes(5).toString('hex')
@@ -172,6 +178,15 @@ if (meetingCount === 0) {
     db.prepare('INSERT OR IGNORE INTO availability_rules(id,weekday,start_time,end_time,buffer_min,meeting_type_ids) VALUES(?,?,?,?,?,?)')
       .run(`weekday-${weekday}`, weekday, '09:00', '17:00', 15, '["consultation-30"]')
   }
+}
+
+const settingsSeed = [
+  ['timezone', 'Asia/Karachi'],
+  ['min_notice_hours', '24'],
+  ['max_days_ahead', '60'],
+]
+for (const [key, value] of settingsSeed) {
+  db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)').run(key, value)
 }
 
 const app = express()
@@ -345,12 +360,6 @@ function withinRateLimit(req, email) {
   return { allowed: ipCount < 5 && emailCount < 3, hash }
 }
 
-function createMailer() {
-  if (!process.env.SMTP_HOST || !process.env.SMTP_PORT || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD || !process.env.MAIL_FROM_SALES) return null
-  const port = Number(process.env.SMTP_PORT)
-  return nodemailer.createTransport({ host: process.env.SMTP_HOST, port, secure: port === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } })
-}
-
 function enqueueEmail(recipient, template, payload) {
   db.prepare(`
     INSERT INTO email_outbox(id,recipient,template,payload,status,attempts,next_attempt_at)
@@ -417,7 +426,7 @@ app.post('/api/v1/contact', async (req, res) => {
   db.prepare(`
     INSERT INTO leads(id,ref,name,email,phone,company,source,service,message,status,tracking_token_hash,tracking_expires_at,request_hash)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-  `).run(crypto.randomUUID(), ref, parsed.data.name, email, parsed.data.phone, parsed.data.company, 'contact', '', parsed.data.message, 'New', sha256(token), trackingExpires, rate.hash)
+  `).run(crypto.randomUUID(), ref, parsed.data.name, email, parsed.data.phone, parsed.data.company, 'contact', '', parsed.data.message, 'New', pepperHash(token), trackingExpires, rate.hash)
   const trackingUrl = `${siteUrl}/request-tracking?reference=${encodeURIComponent(ref)}&token=${encodeURIComponent(token)}`
   enqueueEmail(email, 'contact_receipt', {
     subject: `We received your message (${ref})`,
@@ -436,7 +445,7 @@ app.post('/api/v1/contact', async (req, res) => {
 app.get('/api/v1/contact/tracking/:token', (req, res) => {
   const token = z.string().min(40).max(128).safeParse(req.params.token)
   if (!token.success) return cleanError(res, 404, 'This tracking link is invalid or expired.')
-  const lead = db.prepare("SELECT * FROM leads WHERE tracking_token_hash=? AND tracking_expires_at > datetime('now')").get(sha256(token.data))
+  const lead = db.prepare("SELECT * FROM leads WHERE tracking_token_hash=? AND tracking_expires_at > datetime('now')").get(pepperHash(token.data))
   if (!lead) return cleanError(res, 404, 'This tracking link is invalid or expired.')
   res.json({ ref: lead.ref, status: lead.status, service: lead.service || '', submittedAt: lead.created_at, updatedAt: lead.updated_at })
 })
@@ -446,14 +455,21 @@ app.get('/api/v1/contact/track', (req, res) => {
   const token = z.string().min(40).max(128).safeParse(req.query.token)
   if (!reference.success || !token.success) return cleanError(res, 404, 'This tracking link is invalid or expired.', 'TOKEN_INVALID')
   const lead = db.prepare("SELECT * FROM leads WHERE ref=? AND tracking_token_hash=? AND tracking_expires_at > datetime('now')")
-    .get(reference.data, sha256(token.data))
+    .get(reference.data, pepperHash(token.data))
   if (!lead) return cleanError(res, 404, 'This tracking link is invalid or expired.', 'TOKEN_INVALID')
   res.json({ ref: lead.ref, status: lead.status, submittedAt: lead.created_at, updatedAt: lead.updated_at })
 })
 
 app.get('/api/v1/booking/options', (_req, res) => {
   const rows = db.prepare('SELECT * FROM meeting_types WHERE active=1 ORDER BY name').all()
-  res.json({ timezone, meetingTypes: rows.map((row) => ({ id: row.id, name: row.name, durationMin: row.duration_min, description: row.description })) })
+  const minNoticeSetting = db.prepare("SELECT value FROM settings WHERE key='min_notice_hours'").get()
+  const maxDaysSetting = db.prepare("SELECT value FROM settings WHERE key='max_days_ahead'").get()
+  res.json({
+    timezone,
+    minNoticeHours: Number(minNoticeSetting?.value || 24),
+    maxDaysAhead: Number(maxDaysSetting?.value || 60),
+    meetingTypes: rows.map((row) => ({ id: row.id, name: row.name, durationMin: row.duration_min, description: row.description })),
+  })
 })
 
 const slotsSchema = z.object({
@@ -490,6 +506,18 @@ app.post('/api/v1/booking/slots', (req, res) => {
   if (parsed.data.timezone !== timezone) return cleanError(res, 400, 'The selected timezone is not available for bookings.')
   const meeting = db.prepare('SELECT * FROM meeting_types WHERE id=? AND active=1').get(parsed.data.meetingTypeId)
   if (!meeting) return cleanError(res, 404, 'Meeting type not found.')
+  const minNoticeSetting = db.prepare("SELECT value FROM settings WHERE key='min_notice_hours'").get()
+  const maxDaysSetting = db.prepare("SELECT value FROM settings WHERE key='max_days_ahead'").get()
+  const minNoticeMs = Number(minNoticeSetting?.value || 24) * 3600000
+  const maxDaysAhead = Number(maxDaysSetting?.value || 60)
+  const today = new Date()
+  const latest = new Date(today)
+  latest.setUTCDate(latest.getUTCDate() + maxDaysAhead)
+  if (parsed.data.date < today.toISOString().slice(0, 10) || parsed.data.date > latest.toISOString().slice(0, 10)) {
+    return res.json({ slots: [] })
+  }
+  const blockedDate = db.prepare('SELECT 1 FROM blocked_dates WHERE date=?').get(parsed.data.date)
+  if (blockedDate) return res.json({ slots: [] })
   const weekday = new Date(`${parsed.data.date}T00:00:00Z`).getUTCDay()
   const rules = db.prepare('SELECT * FROM availability_rules WHERE weekday=?').all(weekday)
   const exceptions = db.prepare('SELECT * FROM availability_exceptions WHERE date=?').all(parsed.data.date)
@@ -504,7 +532,7 @@ app.post('/api/v1/booking/slots', (req, res) => {
     for (let cursor = start.getTime(); cursor + meeting.duration_min * 60000 <= end.getTime(); cursor += step) {
       const slotStart = cursor
       const slotEnd = cursor + meeting.duration_min * 60000
-      if (slotStart <= Date.now()) continue
+      if (slotStart <= Date.now() + minNoticeMs) continue
       const blocked = exceptions.some((item) => item.type === 'blocked'
         && item.start_time && item.end_time
         && slotStart < dateTimeInZone(parsed.data.date, item.end_time, timezone).getTime()
@@ -553,7 +581,14 @@ app.post('/api/v1/booking', async (req, res) => {
   if (!meeting) return cleanError(res, 404, 'Meeting type not found.')
   const startsAt = new Date(parsed.data.startsAt)
   const endsAt = new Date(startsAt.getTime() + meeting.duration_min * 60000)
-  if (!Number.isFinite(startsAt.getTime()) || startsAt.getTime() <= Date.now()) return cleanError(res, 409, 'That time is no longer available.')
+  const minNoticeSetting = db.prepare("SELECT value FROM settings WHERE key='min_notice_hours'").get()
+  const maxDaysSetting = db.prepare("SELECT value FROM settings WHERE key='max_days_ahead'").get()
+  const minNoticeMs = Number(minNoticeSetting?.value || 24) * 3600000
+  const maxDate = new Date()
+  maxDate.setUTCDate(maxDate.getUTCDate() + Number(maxDaysSetting?.value || 60))
+  if (!Number.isFinite(startsAt.getTime()) || startsAt.getTime() <= Date.now() + minNoticeMs) return cleanError(res, 409, 'That time is no longer available.')
+  if (startsAt > maxDate) return cleanError(res, 409, 'That date is outside the booking window.')
+  if (db.prepare('SELECT 1 FROM blocked_dates WHERE date=?').get(parsed.data.date)) return cleanError(res, 409, 'That date is unavailable.')
   const alreadyBooked = db.prepare("SELECT 1 FROM bookings WHERE status IN ('pending','confirmed','rescheduled') AND starts_at < ? AND ends_at > ? LIMIT 1").get(endsAt.toISOString(), startsAt.toISOString())
   if (alreadyBooked) return cleanError(res, 409, 'That time was just booked. Please choose another slot.')
   const duplicateSlot = db.prepare("SELECT 1 FROM bookings WHERE starts_at=? LIMIT 1").get(startsAt.toISOString())
@@ -575,25 +610,26 @@ app.post('/api/v1/booking', async (req, res) => {
     db.prepare(`
       INSERT INTO bookings(id,ref,lead_id,meeting_type_id,starts_at,ends_at,timezone,name,email,topic,meeting_url,status,manage_token_hash,manage_expires_at,request_hash,buffer_min)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    `).run(bookingId, ref, leadId, meeting.id, startsAt.toISOString(), endsAt.toISOString(), timezone, parsed.data.name, email, `${parsed.data.service}\n\n${parsed.data.projectBrief}`, meetingUrl, 'confirmed', sha256(manageToken), new Date(endsAt.getTime() + 90 * 86400000).toISOString(), requestHash, 15)
+    `).run(bookingId, ref, leadId, meeting.id, startsAt.toISOString(), endsAt.toISOString(), timezone, parsed.data.name, email, `${parsed.data.service}\n\n${parsed.data.projectBrief}`, meetingUrl, 'confirmed', pepperHash(manageToken), new Date(endsAt.getTime() + 90 * 86400000).toISOString(), requestHash, 15)
     db.exec('COMMIT')
     const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(bookingId)
-    const manageUrl = `${siteUrl}/booking/confirmed?token=${encodeURIComponent(manageToken)}`
-    let emailSent = false
-    const mailer = createMailer()
-    if (mailer && process.env.ADMIN_NOTIFY_EMAIL) {
-      try {
-        await Promise.all([
-          mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: email, subject: `Consultation confirmed (${ref})`, text: `Your consultation is confirmed.\nReference: ${ref}\nMeeting: ${meetingUrl}\nManage: ${manageUrl}`, icalEvent: { filename: `${ref}.ics`, method: 'PUBLISH', content: buildIcs(booking, meeting.name) } }),
-          mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: process.env.ADMIN_NOTIFY_EMAIL, subject: `New consultation booking · ${ref}`, text: `Reference: ${ref}\nName: ${parsed.data.name}\nEmail: ${email}\nProject brief: ${parsed.data.projectBrief}` }),
-        ])
-        emailSent = true
-      } catch { emailSent = false }
+    const manageUrl = `${siteUrl}/booking/confirmed?reference=${encodeURIComponent(ref)}&token=${encodeURIComponent(manageToken)}`
+    enqueueEmail(email, 'booking_confirmation', {
+      subject: `Consultation confirmed (${ref})`,
+      text: `Your consultation is confirmed.\nReference: ${ref}\nMeeting: ${meetingUrl}\nManage: ${manageUrl}`,
+      ics: buildIcs(booking, meeting.name),
+    })
+    if (process.env.ADMIN_NOTIFY_EMAIL) {
+      enqueueEmail(process.env.ADMIN_NOTIFY_EMAIL, 'owner_booking_alert', {
+        subject: `New consultation booking · ${ref}`,
+        text: `Reference: ${ref}\nName: ${parsed.data.name}\nEmail: ${email}\nProject brief: ${parsed.data.projectBrief}`,
+      })
     }
+    processEmailOutbox()
     res.status(201).json({
       ref, status: 'confirmed', meetingType: meeting.name, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(),
       timezone, name: parsed.data.name, email, topic: `${parsed.data.service}\n\n${parsed.data.projectBrief}`,
-      meetingUrl, manageToken, ics: buildIcs(booking, meeting.name), emailSent,
+      meetingUrl, manageToken, ics: buildIcs(booking, meeting.name), emailSent: false,
     })
   } catch {
     db.exec('ROLLBACK')
@@ -605,30 +641,60 @@ const manageSchema = z.object({ token: z.string().min(40).max(128) })
 app.get('/api/v1/booking/manage/:token', (req, res) => {
   const parsed = manageSchema.safeParse({ token: req.params.token })
   if (!parsed.success) return cleanError(res, 404, 'This booking link is invalid.')
-  const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?").get(sha256(parsed.data.token), new Date().toISOString())
+  const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?").get(pepperHash(parsed.data.token), new Date().toISOString())
   if (!booking) return cleanError(res, 404, 'This booking link is invalid.')
   res.json({ ref: booking.ref, status: booking.status, meetingType: booking.meeting_name, startsAt: booking.starts_at, endsAt: booking.ends_at, timezone: booking.timezone, name: booking.name, email: booking.email, topic: booking.topic, meetingUrl: booking.meeting_url, manageToken: parsed.data.token, ics: buildIcs(booking, booking.meeting_name, booking.status === 'cancelled') })
 })
 
+app.get('/api/v1/booking/manage', (req, res) => {
+  const reference = z.string().min(1).max(20).safeParse(req.query.reference)
+  const token = z.string().min(40).max(128).safeParse(req.query.token)
+  if (!reference.success || !token.success) return cleanError(res, 404, 'This booking link is invalid.', 'TOKEN_INVALID')
+  const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.ref=? AND b.manage_token_hash=? AND b.manage_expires_at>?")
+    .get(reference.data, pepperHash(token.data), new Date().toISOString())
+  if (!booking) return cleanError(res, 404, 'This booking link is invalid.', 'TOKEN_INVALID')
+  res.json({ ref: booking.ref, status: booking.status, meetingType: booking.meeting_name, startsAt: booking.starts_at, endsAt: booking.ends_at, timezone: booking.timezone, name: booking.name, email: booking.email, topic: booking.topic, meetingUrl: booking.meeting_url, manageToken: token.data, ics: buildIcs(booking, booking.meeting_name, booking.status === 'cancelled') })
+})
+
+app.get('/api/v1/booking/ics', (req, res) => {
+  const reference = z.string().min(1).max(20).safeParse(req.query.reference)
+  const token = z.string().min(40).max(128).safeParse(req.query.token)
+  if (!reference.success || !token.success) return cleanError(res, 404, 'This booking link is invalid.', 'TOKEN_INVALID')
+  const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.ref=? AND b.manage_token_hash=? AND b.manage_expires_at>?")
+    .get(reference.data, pepperHash(token.data), new Date().toISOString())
+  if (!booking) return cleanError(res, 404, 'This booking link is invalid.', 'TOKEN_INVALID')
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8')
+  res.setHeader('Content-Disposition', `attachment; filename="${booking.ref}.ics"`)
+  res.send(buildIcs(booking, booking.meeting_name, booking.status === 'cancelled'))
+})
+
 app.post('/api/v1/booking/cancel', async (req, res) => {
-  const parsed = manageSchema.safeParse(req.body)
+  const parsed = z.object({
+    reference: z.string().min(1).max(20).optional(),
+    token: z.string().min(40).max(128),
+  }).safeParse(req.body)
   if (!parsed.success) return cleanError(res, 404, 'This booking link is invalid.')
-  const booking = db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?").get(sha256(parsed.data.token), new Date().toISOString())
+  const booking = parsed.data.reference
+    ? db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.ref=? AND b.manage_token_hash=? AND b.manage_expires_at>?")
+      .get(parsed.data.reference, pepperHash(parsed.data.token), new Date().toISOString())
+    : db.prepare("SELECT b.*,m.name AS meeting_name FROM bookings b JOIN meeting_types m ON m.id=b.meeting_type_id WHERE b.manage_token_hash=? AND b.manage_expires_at>?")
+      .get(pepperHash(parsed.data.token), new Date().toISOString())
   if (!booking) return cleanError(res, 404, 'This booking link is invalid.')
   if (new Date(booking.starts_at).getTime() <= Date.now()) return cleanError(res, 409, 'A meeting that has already started cannot be cancelled online.')
   db.prepare("UPDATE bookings SET status='cancelled',updated_at=CURRENT_TIMESTAMP WHERE id=?").run(booking.id)
-  let emailSent = false
-  const mailer = createMailer()
-  if (mailer && process.env.ADMIN_NOTIFY_EMAIL) {
-    try {
-      await Promise.all([
-        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: booking.email, subject: `Consultation cancelled (${booking.ref})`, text: `Your consultation ${booking.ref} has been cancelled.`, icalEvent: { filename: `${booking.ref}-cancelled.ics`, method: 'CANCEL', content: buildIcs(booking, booking.meeting_name, true) } }),
-        mailer.sendMail({ from: process.env.MAIL_FROM_SALES, to: process.env.ADMIN_NOTIFY_EMAIL, subject: `Consultation cancelled · ${booking.ref}`, text: `Consultation ${booking.ref} was cancelled.` }),
-      ])
-      emailSent = true
-    } catch { emailSent = false }
+  enqueueEmail(booking.email, 'booking_cancellation', {
+    subject: `Consultation cancelled (${booking.ref})`,
+    text: `Your consultation ${booking.ref} has been cancelled.`,
+    ics: buildIcs(booking, booking.meeting_name, true),
+  })
+  if (process.env.ADMIN_NOTIFY_EMAIL) {
+    enqueueEmail(process.env.ADMIN_NOTIFY_EMAIL, 'owner_booking_cancellation', {
+      subject: `Consultation cancelled · ${booking.ref}`,
+      text: `Consultation ${booking.ref} was cancelled.`,
+    })
   }
-  res.json({ ref: booking.ref, status: 'cancelled', notificationSent: emailSent })
+  processEmailOutbox()
+  res.json({ ref: booking.ref, status: 'cancelled', notificationSent: false })
 })
 
 app.use((error, req, res, _next) => {

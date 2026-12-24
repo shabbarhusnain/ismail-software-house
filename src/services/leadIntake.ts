@@ -91,15 +91,15 @@ export async function createBooking(input: BookingSubmission): Promise<BookingDe
   return result.data
 }
 
-export async function getBooking(token: string): Promise<BookingDetails> {
-  if (token.length < 40 || token.length > 128) throw new Error('This booking link is invalid.')
-  const result = bookingDetailsSchema.safeParse(await execute<unknown>(`/api/public/booking/manage/${encodeURIComponent(token)}`, undefined, 'GET'))
+export async function getBooking(reference: string, token: string): Promise<BookingDetails> {
+  if (token.length < 40 || token.length > 128 || reference.length < 1) throw new Error('This booking link is invalid.')
+  const result = bookingDetailsSchema.safeParse(await execute<unknown>(`/api/public/booking/manage?reference=${encodeURIComponent(reference)}&token=${encodeURIComponent(token)}`, undefined, 'GET'))
   if (!result.success) throw new Error('The server returned invalid booking details. Contact the team.')
   return result.data
 }
 
-export async function cancelBooking(token: string): Promise<{ ref: string; status: string; notificationSent: boolean }> {
-  const result = await execute<unknown>('/api/public/booking/cancel', { token })
+export async function cancelBooking(reference: string, token: string): Promise<{ ref: string; status: string; notificationSent: boolean }> {
+  const result = await execute<unknown>('/api/public/booking/cancel', { reference, token })
   return z.object({
     ref: z.string().min(1),
     status: z.literal('cancelled'),

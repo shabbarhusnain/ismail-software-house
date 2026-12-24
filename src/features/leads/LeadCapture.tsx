@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, CalendarDays, Check, Download, LoaderCircle, Send, Video } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { bookingSchema, contactSchema } from './leadSchema'
 import type { BookingSubmission, ContactReceipt, ContactSubmission } from './leadSchema'
@@ -89,8 +89,8 @@ export function BookingPage() {
     register,
     handleSubmit,
     trigger,
-    watch,
     setValue,
+    control,
     formState: { errors, isSubmitting },
   } = useForm<BookingSubmission>({
     resolver: zodResolver(bookingSchema),
@@ -100,9 +100,9 @@ export function BookingPage() {
       service: params.get('service') || '',
     },
   })
-  const date = watch('date')
-  const meetingTypeId = watch('meetingTypeId')
-  const selectedStart = watch('startsAt')
+  const date = useWatch({ control, name: 'date' })
+  const meetingTypeId = useWatch({ control, name: 'meetingTypeId' })
+  const selectedStart = useWatch({ control, name: 'startsAt' })
   const types = useQuery({ queryKey: ['booking-meeting-types'], queryFn: getMeetingTypes })
   const services = useQuery({ queryKey: ['booking-services'], queryFn: getPublishedServices })
   const timezone = types.data?.timezone || defaultTimezone
@@ -131,7 +131,7 @@ export function BookingPage() {
     setSubmitError('')
     try {
       const booking = await createBooking(values)
-      navigate(`/booking/confirmed?token=${encodeURIComponent(booking.manageToken)}`)
+      navigate(`/booking/confirmed?reference=${encodeURIComponent(booking.ref)}&token=${encodeURIComponent(booking.manageToken)}`)
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'We could not confirm this consultation.')
     }
@@ -232,14 +232,15 @@ export function BookingConfirmedPage() {
   const [params] = useSearchParams()
   const queryClient = useQueryClient()
   const token = params.get('token') || ''
+  const reference = params.get('reference') || ''
   const booking = useQuery({
-    queryKey: ['booking-management', token],
-    queryFn: () => getBooking(token),
-    enabled: token.length >= 40,
+    queryKey: ['booking-management', reference, token],
+    queryFn: () => getBooking(reference, token),
+    enabled: reference.length > 0 && token.length >= 40,
     retry: false,
   })
   const cancel = useMutation({
-    mutationFn: () => cancelBooking(token),
+    mutationFn: () => cancelBooking(reference, token),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['booking-management', token] }),
   })
   const meetingDate = useMemo(() => booking.data
@@ -288,7 +289,7 @@ export function BookingConfirmedPage() {
           </div>
           {cancel.isError && <FormError message={cancel.error instanceof Error ? cancel.error.message : 'This booking could not be cancelled.'} />}
           {cancel.data?.status === 'cancelled' && !cancel.data.notificationSent && <FormError message="The booking is cancelled, but cancellation email delivery failed. Please contact our team to confirm." />}
-          <p className="manage-note">Manage booking: <Link to={`/booking/confirmed?token=${encodeURIComponent(booking.data.manageToken)}`}>open your secure booking link</Link>. Save this link to review or cancel the consultation later.</p>
+          <p className="manage-note">Manage booking: <Link to={`/booking/confirmed?reference=${encodeURIComponent(booking.data.ref)}&token=${encodeURIComponent(booking.data.manageToken)}`}>open your secure booking link</Link>. Save this link to review or cancel the consultation later.</p>
         </>}
       </>}
       <Link className="button button-secondary" to="/booking">{booking.data?.status === 'cancelled' ? 'Book another consultation' : 'Book a consultation'}</Link>

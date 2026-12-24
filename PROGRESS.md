@@ -82,3 +82,23 @@
 - honeypot: HTTP 202 and lead count unchanged
 - tracking: HTTP 200 and reference matched
 - outbox: accepted pending rows processed by the worker
+
+## 2026-12-24 — Phase 4
+
+### Done
+
+- Added min-notice, max-days and blocked-date enforcement.
+- Added overlap checks and booked-slot relisting after cancellation.
+- Booking and cancellation emails now use the email outbox.
+- Added reference+token manage and ICS endpoints.
+- Added peppered token hashes.
+- Verified 20-way concurrency against one slot.
+
+### Checks
+
+- concurrency: 1 success, 19 conflicts
+- create: pass
+- manage: pass
+- ICS: pass
+- cancel: pass
+- slot relisted after cancellation: pass
