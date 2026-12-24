@@ -102,3 +102,20 @@
 - ICS: pass
 - cancel: pass
 - slot relisted after cancellation: pass
+
+## 2026-12-24 — Phase 5
+
+### Done
+
+- Added pre-paint theme selection with system preference and localStorage persistence.
+- Made the theme toggle visible on phone and desktop navigation.
+- Added local design tokens and removed third-party font CSS.
+- Added API timeout/retry and waking-server copy handling.
+- Added route scroll/reset, heading focus, skip-to-content and an error boundary.
+
+### Checks
+
+- lint: pass
+- typecheck: pass
+- test: pass
+- build: pass

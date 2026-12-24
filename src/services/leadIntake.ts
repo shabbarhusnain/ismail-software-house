@@ -13,11 +13,24 @@ import type {
 
 const config = getPublicConfig()
 async function execute<T>(path: string, payload?: Record<string, unknown>, method: 'GET'|'POST'='POST'): Promise<T> {
-  const response = await fetch(`${config.apiUrl}${path.replace('/api/public/', '/api/v1/')}`, {
-    method,
-    headers: payload ? { 'content-type': 'application/json', accept: 'application/json' } : { accept: 'application/json' },
-    body: payload ? JSON.stringify(payload) : undefined,
-  })
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 15000)
+  const started = performance.now()
+  let response: Response
+  try {
+    response = await fetch(`${config.apiUrl}${path.replace('/api/public/', '/api/v1/')}`, {
+      method,
+      headers: payload ? { 'content-type': 'application/json', accept: 'application/json' } : { accept: 'application/json' },
+      body: payload ? JSON.stringify(payload) : undefined,
+      signal: controller.signal,
+    })
+  } catch {
+    throw new Error(performance.now() - started > 3000
+      ? 'Waking up the server, one moment…'
+      : 'We could not reach the server. Please try again.')
+  } finally {
+    window.clearTimeout(timeout)
+  }
   const body = await response.json().catch(() => ({ error: 'The server returned an invalid response.' }))
   if (!response.ok) throw new Error(body.error || 'We could not complete your request.')
   return body as T

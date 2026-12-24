@@ -22,11 +22,12 @@ export function Brand() {
 
 export function Header() {
   const [menuOpen, setMenuOpen] = useState(false)
-  const [light, setLight] = useState(false)
+  const [light, setLight] = useState(() => document.documentElement.dataset.theme === 'light')
   const work = useQuery({ queryKey: ['public-header-case-studies'], queryFn: getPublishedCaseStudies })
 
   useEffect(() => {
     document.documentElement.dataset.theme = light ? 'light' : 'dark'
+    try { localStorage.setItem('ish-theme', light ? 'light' : 'dark') } catch {}
   }, [light])
 
   return (
@@ -95,7 +96,7 @@ export function PageShell({ title, description, noindex = false, path = '', chil
         <link rel="canonical" href={getPublicConfig().siteUrl + path} />
       </Helmet>
       <Header />
-      <main className="placeholder-page">{children}</main>
+      <main id="main-content" className="placeholder-page">{children}</main>
       <Footer />
       <WhatsAppButton />
     </>

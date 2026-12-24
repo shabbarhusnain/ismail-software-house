@@ -1,0 +1,20 @@
+:root {
+  --brand-navy: #0b1f3a;
+  --brand-navy-2: #14386b;
+  --brand-cyan: #22d3ee;
+  --brand-blue: #3b82f6;
+  --status-success: #22c55e;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --shadow-soft: 0 12px 32px rgba(2, 8, 23, 0.12);
+}

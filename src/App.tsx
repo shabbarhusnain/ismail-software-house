@@ -1,4 +1,4 @@
-import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Helmet, HelmetProvider } from 'react-helmet-async'
 import {
   ArrowRight,
@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getFaqs, getPublishedServices, getPublishedTestimonials } from './services/publicContent'
 import type { PublicDocument } from './services/publicContent'
@@ -58,7 +58,7 @@ function HomePage() {
         <link rel="canonical" href={getPublicConfig().siteUrl + '/'} />
       </Helmet>
       <Header />
-      <main>
+      <main id="main-content">
         <section className="hero-section">
           <div className="hero-glow hero-glow-one" />
           <div className="hero-glow hero-glow-two" />
@@ -192,6 +192,17 @@ function SetupScreen() {
   )
 }
 
+function RouteManager() {
+  const location = useLocation()
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' })
+    const heading = document.querySelector('h1')
+    if (heading instanceof HTMLElement) heading.setAttribute('tabindex', '-1')
+    if (heading instanceof HTMLElement) heading.focus({ preventScroll: true })
+  }, [location.pathname])
+  return null
+}
+
 function BookingRoute() {
   return (
     <PageShell title="Book a Consultation" path="/booking" noindex description="Share a project brief and book a consultation with our team.">
@@ -231,6 +242,8 @@ export default function App() {
   return (
     <HelmetProvider>
       <BrowserRouter>
+        <RouteManager />
+        <a className="skip-link" href="#main-content">Skip to content</a>
         <Suspense fallback={<div className="content-state" style={{ minHeight: '100vh' }}>Loading...</div>}>
           <Routes>
             <Route path="/" element={<HomePage />} />
