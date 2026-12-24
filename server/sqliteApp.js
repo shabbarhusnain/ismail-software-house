@@ -208,6 +208,7 @@ for (const [key, value] of settingsSeed) {
 
 const app = express()
 app.disable('x-powered-by')
+const allowedOrigins = config.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -225,7 +226,6 @@ app.use(helmet({
   },
 }))
 app.use(express.json({ limit: '64kb' }))
-const allowedOrigins = config.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || allowedOrigins.includes(origin)) return callback(null, true)
@@ -382,7 +382,7 @@ const contactSchema = z.object({
   message: z.string().trim().min(10).max(10000),
   website: z.string().max(0).optional().default(''),
   consent: z.boolean().refine(Boolean),
-})
+}).strict()
 
 function withinRateLimit(req, email) {
   const hash = sha256(`${req.ip}|${email}`)
@@ -508,7 +508,7 @@ const slotsSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   meetingTypeId: z.string().min(1).max(36),
   timezone: z.string().min(1).max(64),
-})
+}).strict()
 
 function dateTimeInZone(date, time, timeZone) {
   if (!isValidTimeZone(timeZone)) return null
@@ -590,7 +590,7 @@ const bookingSchema = z.object({
   company: z.string().trim().max(255).optional().default(''),
   website: z.string().max(0).optional().default(''),
   consent: z.boolean().refine(Boolean),
-})
+}).strict()
 
 function escapeIcs(value = '') {
   return String(value).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;')
@@ -732,7 +732,7 @@ app.post('/api/v1/booking/cancel', async (req, res) => {
 const adminLoginSchema = z.object({
   email: z.email(),
   password: z.string().min(8).max(128),
-})
+}).strict()
 
 function audit(actor, action, entity, entityId, meta = {}) {
   db.prepare(`
