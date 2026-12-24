@@ -29,6 +29,24 @@
 - test: pass (3 tests)
 - build: pass
 
+## 2026-12-24 — Phase 6
+
+### Done
+
+- Verified public home, services, work, booking and 404 browser states.
+- Confirmed work and content collections use honest empty states.
+- Verified booking step 1 and step 2 render and meeting types load.
+- Added `/booking/manage` route parity.
+- Removed the remaining fake quote label and fake homepage dashboard copy.
+
+### Checks
+
+- lint: pass
+- typecheck: pass
+- test: pass
+- build: pass
+- browser smoke: home, services, work, booking and 404 pass
+
 ## 2026-12-24 — Phase 1
 
 ### Done

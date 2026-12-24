@@ -259,6 +259,7 @@ export default function App() {
             <Route path="/contact" element={<ContactPage />} />
             <Route path="/booking" element={<BookingRoute />} />
             <Route path="/booking/confirmed" element={<BookingConfirmedRoute />} />
+            <Route path="/booking/manage" element={<BookingConfirmedRoute />} />
             <Route path="/request-tracking" element={<TrackingRoute />} />
             <Route path="/quote" element={<Navigate to="/booking" replace />} />
             <Route path="/login" element={<ClientLoginPage />} />
